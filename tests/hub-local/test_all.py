@@ -35,7 +35,7 @@ from lamindb_setup.core._settings_storage import init_storage as init_storage_ba
 from lamindb_setup.core._settings_store import instance_settings_file
 from laminhub_rest.core.instance_collaborator import InstanceCollaboratorHandler
 from laminhub_rest.core.organization import OrganizationMemberHandler
-from supabase_functions.errors import FunctionsHttpError
+from supabase_auth.errors import AuthApiError
 
 
 def test_runs_locally():
@@ -244,7 +244,7 @@ def test_connect_instance_hub_corrupted_or_expired_credentials(
     ln_setup.settings.user.access_token = invalid_token
     correct_password = ln_setup.settings.user.password
     ln_setup.settings.user.password = "corrupted_password"
-    with pytest.raises(FunctionsHttpError):
+    with pytest.raises(AuthApiError):
         connect_instance_hub(
             owner="testadmin1",
             name=create_myinstance["name"],
