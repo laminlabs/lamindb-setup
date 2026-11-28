@@ -14,6 +14,7 @@ import base64
 import hashlib
 import json
 import math
+import pathlib
 from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING
 
@@ -102,47 +103,59 @@ def s3_chunk_size(file_size: int) -> int:
     return chunk_size
 
 
+def _md5_of_part(file_path: Path, offset: int, length: int) -> bytes:
+    md5 = hashlib.md5()
+    with open(file_path, "rb") as fp:
+        fp.seek(offset)
+        while length > 0 and (block := fp.read(min(MiB, length))):
+            md5.update(block)
+            length -= len(block)
+    return md5.digest()
+
+
 def hash_file(
     file_path: Path,
     file_size: int | None = None,
     chunk_size: int | None = None,
+    n_threads: int = 4,
 ) -> tuple[int, str, str]:
     """Hash the full content of a file, reproducing the S3 ETag.
 
     Files smaller than two chunks get the md5 of their content (type `"md5"`),
     larger files the md5 of the md5 digests of all chunks (type
     `"md5-{n_chunks}"`), which is what S3 computes for an upload with
-    `upload_from()`.
+    `upload_from()`. The chunks are hashed on `n_threads` threads.
 
     Args:
         file_path: Path to a local file.
         file_size: Size of the file, if already known.
         chunk_size: Defaults to the part size of `upload_from()`,
             see `s3_chunk_size()`.
+        n_threads: Number of threads that hash chunks in parallel.
     """
-    with open(file_path, "rb") as fp:
-        if file_size is None:
-            fp.seek(0, 2)
-            file_size = fp.tell()
-            fp.seek(0, 0)
-        if chunk_size is None:
-            chunk_size = s3_chunk_size(file_size)
-        if file_size < 2 * chunk_size:  # s3fs uploads this in a single part
+    if file_size is None:
+        file_size = pathlib.Path(file_path).stat().st_size
+    if chunk_size is None:
+        chunk_size = s3_chunk_size(file_size)
+    if file_size < 2 * chunk_size:  # s3fs uploads this in a single part
+        with open(file_path, "rb") as fp:
             digest = hashlib.file_digest(fp, "md5").digest()
-            hash_type = "md5"
-        else:
-            chunk_digests = []
-            while chunk := fp.read(chunk_size):
-                chunk_digests.append(hashlib.md5(chunk).digest())
-            digest = hashlib.md5(b"".join(chunk_digests)).digest()
-            hash_type = f"md5-{len(chunk_digests)}"
+        hash_type = "md5"
+    else:
+        offsets = range(0, file_size, chunk_size)
+        with ThreadPoolExecutor(max(1, n_threads)) as pool:
+            chunk_digests = list(
+                pool.map(lambda o: _md5_of_part(file_path, o, chunk_size), offsets)
+            )
+        digest = hashlib.md5(b"".join(chunk_digests)).digest()
+        hash_type = f"md5-{len(chunk_digests)}"
     return file_size, to_b64_str(digest)[:HASH_LENGTH], hash_type
 
 
 # the hash_file() of earlier versions, which only covers the first and the last
 # chunk of larger files ("sha1-fl"); keep it for about a year so that records
 # saved with it can be found and updated
-def hash_file_legacy(
+def hash_file_first_last_50MB(
     file_path: Path,
     file_size: int | None = None,
     chunk_size: int | None = 50 * MiB,
@@ -173,7 +186,7 @@ def hash_dir(path: Path) -> tuple[int, str, str, int]:
 
     def hash_size(file):
         # the per-file hashes of earlier versions keep "md5-d" unchanged
-        size, hash, _ = hash_file_legacy(file)
+        size, hash, _ = hash_file_first_last_50MB(file)
         return hash, size
 
     try:

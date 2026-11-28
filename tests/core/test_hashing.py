@@ -11,7 +11,7 @@ from lamindb_setup.core.hashing import (
     hash_code,
     hash_dir,
     hash_file,
-    hash_file_legacy,
+    hash_file_first_last_50MB,
     hash_from_hashes_list,
     hash_string,
     s3_chunk_size,
@@ -58,29 +58,33 @@ def test_hash_file_full_content(tmp_path):
             f.seek(size // 2)
             f.write(byte)
     hashes = [hash_file(tmp_path / name) for name in ("a", "b")]
-    legacy_hashes = [hash_file_legacy(tmp_path / name) for name in ("a", "b")]
+    # one thread gives the same hashes as the default four
+    assert [hash_file(tmp_path / name, n_threads=1) for name in ("a", "b")] == hashes
+    first_last_hashes = [
+        hash_file_first_last_50MB(tmp_path / name) for name in ("a", "b")
+    ]
     # the ETags of S3 multipart uploads with parts of 50, 50 and 20 MiB
     assert hashes == [
         (size, "_gTEPv_XLqeWz7hTrthMIg", "md5-3"),
         (size, "mhzSGw7qZleZH0mk43EoFA", "md5-3"),
     ]
-    # the legacy hash only covers the first and last 50 MiB
-    assert legacy_hashes[0] == legacy_hashes[1]
-    assert legacy_hashes[0][2] == "sha1-fl"
-    # folders keep the legacy per-file hashes until "md5-d2"
-    assert hash_dir(tmp_path)[1] == hash_from_hashes_list([legacy_hashes[0][1]] * 2)
+    # the first-last hash only covers the first and last 50 MiB
+    assert first_last_hashes[0] == first_last_hashes[1]
+    assert first_last_hashes[0][2] == "sha1-fl"
+    # folders keep the first-last per-file hashes until "md5-d2"
+    assert hash_dir(tmp_path)[1] == hash_from_hashes_list([first_last_hashes[0][1]] * 2)
 
 
-def test_hash_file_legacy():
+def test_hash_file_first_last_50MB():
     filepath = Path("file_1")
     filepath.write_text("abc")
     # the hash of earlier versions for chunk_size=1
-    assert hash_file_legacy(filepath, chunk_size=1)[1:] == (
+    assert hash_file_first_last_50MB(filepath, chunk_size=1)[1:] == (
         "p0EbDbQEP1wS-Tw6TuBjKS",
         "sha1-fl",
     )
     # up to one chunk it's the same md5 as before
-    assert hash_file_legacy(filepath) == hash_file(filepath)
+    assert hash_file_first_last_50MB(filepath) == hash_file(filepath)
     filepath.unlink()
 
 
