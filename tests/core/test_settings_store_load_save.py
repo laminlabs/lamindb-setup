@@ -6,13 +6,18 @@ vs optional fields, and additional (unknown) fields in the .env.
 
 from __future__ import annotations
 
+import os
+import stat
+import subprocess
 import sys
+from contextlib import contextmanager
 from itertools import product
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import pytest
 from lamindb_setup.core import _settings as settings_module
+from lamindb_setup.core import _settings_save as settings_save_module
 from lamindb_setup.core._settings import settings
 from lamindb_setup.core._settings_load import (
     load_instance_settings,
@@ -114,9 +119,10 @@ lamindb_instance_is_clone=False
 """
 
 
+@pytest.mark.parametrize("umask", [0o000, 0o022, 0o077])
 @pytest.mark.parametrize("value", LITERAL_VALUES)
 def test_settings_env_full_roundtrip(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, umask, value: str
 ) -> None:
     """Read full .env, load to store, serialize via InstanceSettings save, load again."""
     env_file = tmp_path / "current_instance.env"
@@ -128,7 +134,22 @@ def test_settings_env_full_roundtrip(
     store1.api_url = value
     settings = setup_instance_from_store(store1)
     saved_file = tmp_path / "saved.env"
-    save_instance_settings(settings, saved_file)
+
+    @contextmanager
+    def checked_open(*args, **kwargs):
+        with open(*args, **kwargs) as file:
+            if os.name == "posix":
+                assert stat.S_IMODE(os.fstat(file.fileno()).st_mode) == 0o600
+            yield file
+
+    monkeypatch.setattr(settings_save_module, "open", checked_open, raising=False)
+    previous_umask = os.umask(umask)
+    try:
+        save_instance_settings(settings, saved_file)
+    finally:
+        os.umask(previous_umask)
+    if os.name == "posix":
+        assert stat.S_IMODE(saved_file.stat().st_mode) == 0o600
 
     store2 = InstanceSettingsStore.from_env_file(saved_file, PREFIX)
 
@@ -189,6 +210,23 @@ def test_database_url_components(value: str | None) -> None:
             ("dbname", "NAME"),
         ):
             assert parsed.get(field, "") == django[django_field] == (value or "")
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file permissions")
+def test_settings_directory_permissions(tmp_path: Path) -> None:
+    directory = tmp_path / ".lamin"
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import os; os.umask(0); import lamindb_setup.core._settings_store",
+        ],
+        env={**os.environ, "LAMIN_SETTINGS_DIR": str(tmp_path)},
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert stat.S_IMODE(directory.stat().st_mode) == 0o700
 
 
 def test_settings_env_missing_required_field_raises(tmp_path: Path) -> None:
