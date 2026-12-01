@@ -56,9 +56,6 @@ def save_settings(
     with open(
         settings_file, "w", opener=lambda path, flags: os.open(path, flags, 0o600)
     ) as f:
-        # Existing files also need private permissions before writing secrets.
-        if os.name == "posix":
-            os.fchmod(f.fileno(), 0o600)
         for store_key, type_ in type_hints.items():
             type_ = _coerce_type_for_write(type_)
             if "__" not in store_key:
