@@ -2,7 +2,12 @@ from laminprofiler import laminprofiler
 
 
 @laminprofiler("AWezTW9LdLLjOk0n", fail_seconds=0.4)
-def profile_import_lamindb_setup_settings():
-    from lamindb_setup import settings
+def profile_print_lamindb_setup_settings(benchmark):
+    """Time importing settings and printing them."""
 
-    print(settings)
+    def show():
+        from lamindb_setup import settings
+
+        print(settings)
+
+    benchmark.pedantic(show, rounds=1, iterations=1, warmup_rounds=1)
