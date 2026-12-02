@@ -2,7 +2,7 @@ name: build
 
 on:
   push:
-    branches: [main, staging]
+    branches: [main, benchmark]
   pull_request:
     branches: [main]
   repository_dispatch:
@@ -264,6 +264,17 @@ jobs:
       - uses: codecov/codecov-action@v2
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
+      - name: save coverage artifact
+        if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/benchmark' }}
+        env:
+          LAMIN_API_KEY: ${{ secrets.LAMIN_API_KEY_LAMINDB_DEV_BOT }}
+        run: |
+          python -m pip install -U uv
+          uv pip install --system git+https://github.com/laminlabs/lamindb
+          uv pip install --system git+https://github.com/laminlabs/laminprofiler
+          lamin login
+          lamin connect laminlabs/lamindb-dev
+          laminprofiler coverage coverage.xml --product lamindb_setup
 
   docs:
     needs: hub-cloud
