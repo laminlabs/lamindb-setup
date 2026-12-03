@@ -37,8 +37,8 @@ __version__ = "1.29.1"  # denote a release candidate for 0.1.0 with 0.1rc1
 
 import os
 
-# do not import io by default to reduce import time
-# it's not immediately needed in the default user workflows
+# do not import io and evolve by default to reduce import time
+# they're not immediately needed in the default user workflows
 from . import core, errors, types
 from ._check_setup import _check_instance_setup
 from ._connect_instance import connect
@@ -63,7 +63,6 @@ __all__ = [
     "init",
     "connect",
     "disconnect",
-    "close",
     "delete",
     "register",
     "switch",
@@ -109,6 +108,4 @@ _TESTING = _is_CI_environment()
 # provide a way for other packages to run custom code on import
 _call_registered_entry_points("lamindb_setup.on_import")
 
-settings.__doc__ = """Global :class:`~lamindb.setup.core.SetupSettings`."""
-
-close = disconnect  # backward compatibility
+settings.__doc__ = """Global :class:`~lamindb_setup.core.SetupSettings`."""
