@@ -63,7 +63,6 @@ __all__ = [
     "init",
     "connect",
     "disconnect",
-    "close",
     "delete",
     "register",
     "switch",
