@@ -1161,10 +1161,11 @@ def sign_in_hub_api_key(
     try:
         result = call_with_fallback(_sign_in_hub_api_key, api_key=api_key)
     except FunctionsHttpError as exception:
-        logger.error("Could not login.")
+        # Callers surface ApiKeyError themselves. Logging it here prints the
+        # same message again, e.g. under the CLI error box.
         if api_key_error := _api_key_error_from_hub(exception):
-            logger.error(str(api_key_error))
             return api_key_error
+        logger.error("Could not login.")
         logger.error("Probably your API key is wrong.")
         return exception
     except Exception as exception:
