@@ -592,13 +592,18 @@ class SetupPaths:
                     local_key = local_key.removeprefix(protocol + "://")
             else:
                 local_key = cache_key
-            cache_dir = settings.cache_dir
+            # Resolve the root too. The candidate path follows symlinks, and
+            # is_relative_to does not, so a symlinked cache dir would reject
+            # every key. The configured path is kept for the error.
+            configured = settings.cache_dir
+            cache_dir = configured.resolve()
             local_filepath = (cache_dir / local_key).resolve()
             # a key containing ".." or an absolute key would otherwise
             # resolve to a path outside the cache directory
             if not local_filepath.is_relative_to(cache_dir):
                 raise ValueError(
-                    f"cache key {local_key} resolves outside the cache directory."
+                    f"cache key {local_key} resolves to {local_filepath}, outside "
+                    f"the cache directory {cache_dir} (configured as {configured})."
                 )
         else:
             local_filepath = filepath
