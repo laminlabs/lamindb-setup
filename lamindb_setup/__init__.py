@@ -1,9 +1,20 @@
 """Setup & configure LaminDB.
 
-The `lamindb_setup` library can be used standalone or through `lamindb.setup`.
-Several functions in the `setup` API have a matching command in the :doc:`docs:cli`.
-
 Guide: :doc:`docs:setup`.
+
+Modules and classes
+-------------------
+
+.. autosummary::
+   :toctree:
+
+   evolve
+   migrate
+   settings
+   errors
+   types
+   django
+   core
 
 Basic operations
 ----------------
@@ -14,39 +25,11 @@ Basic operations
 .. autofunction:: disconnect
 .. autofunction:: delete
 
-Change management
------------------
+Branching
+---------
 
 .. autofunction:: switch
 .. autofunction:: merge
-
-Schema evolution
-----------------
-
-.. autosummary::
-   :toctree:
-
-   evolve
-
-Modules & settings
-------------------
-
-.. autosummary::
-   :toctree:
-
-   settings
-   core
-   django
-   errors
-   types
-
-Migration management
---------------------
-
-.. autosummary::
-   :toctree:
-
-   migrate
 
 """
 

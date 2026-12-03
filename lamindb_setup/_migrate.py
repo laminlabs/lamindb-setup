@@ -71,9 +71,9 @@ def check_whether_migrations_in_sync(db_version_str: str):
 
 
 class migrate:
-    """Manage database migrations.
+    """Manage migrations of SQL databases.
 
-    Unless you maintain your own schema modules with your own Django models, you won't need this.
+    You only need to migrate your SQL database if you maintain your own Django models.
 
     Examples:
 

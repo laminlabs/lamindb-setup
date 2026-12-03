@@ -1,4 +1,4 @@
-"""Setup core library.
+"""Core library.
 
 Settings
 --------
