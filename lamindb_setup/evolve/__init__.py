@@ -1,4 +1,4 @@
-"""Schema evolution.
+"""Manage schema evolutions for datasets.
 
 Import plan declarations before connecting to an instance::
 
