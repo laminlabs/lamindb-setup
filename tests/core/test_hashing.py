@@ -58,7 +58,7 @@ def test_hash_file_full_content(tmp_path):
             f.seek(size // 2)
             f.write(byte)
     hashes = [hash_file(tmp_path / name) for name in ("a", "b")]
-    # one thread gives the same hashes as the default four
+    # one thread gives the same hashes as the default (one per CPU)
     assert [hash_file(tmp_path / name, n_threads=1) for name in ("a", "b")] == hashes
     first_last_hashes = [
         hash_file_first_last_50MB(tmp_path / name) for name in ("a", "b")

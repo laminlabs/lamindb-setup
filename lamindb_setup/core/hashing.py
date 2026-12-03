@@ -90,6 +90,14 @@ def hash_string(string: str) -> str:
 MiB = 1024**2
 
 
+def _n_cpus() -> int:
+    """Number of CPUs this process can use."""
+    try:
+        return len(psutil.Process().cpu_affinity())
+    except AttributeError:  # cpu_affinity() isn't available on macOS
+        return psutil.cpu_count()
+
+
 def s3_chunk_size(file_size: int) -> int:
     """Part size for a multipart upload to S3 through `upload_from()`.
 
@@ -117,7 +125,7 @@ def hash_file(
     file_path: Path,
     file_size: int | None = None,
     chunk_size: int | None = None,
-    n_threads: int = 4,
+    n_threads: int | None = None,
 ) -> tuple[int, str, str]:
     """Hash the full content of a file, reproducing the S3 ETag.
 
@@ -132,6 +140,7 @@ def hash_file(
         chunk_size: Defaults to the part size of `upload_from()`,
             see `s3_chunk_size()`.
         n_threads: Number of threads that hash chunks in parallel.
+            Defaults to the number of CPUs, as in `hash_dir()`.
     """
     if file_size is None:
         file_size = pathlib.Path(file_path).stat().st_size
@@ -143,6 +152,8 @@ def hash_file(
         hash_type = "md5"
     else:
         offsets = range(0, file_size, chunk_size)
+        if n_threads is None:
+            n_threads = _n_cpus()
         with ThreadPoolExecutor(max(1, n_threads)) as pool:
             chunk_digests = list(
                 pool.map(lambda o: _md5_of_part(file_path, o, chunk_size), offsets)
@@ -189,10 +200,7 @@ def hash_dir(path: Path) -> tuple[int, str, str, int]:
         size, hash, _ = hash_file_first_last_50MB(file)
         return hash, size
 
-    try:
-        n_workers = len(psutil.Process().cpu_affinity())
-    except AttributeError:
-        n_workers = psutil.cpu_count()
+    n_workers = _n_cpus()
     if n_workers > 1:
         with ThreadPoolExecutor(n_workers) as pool:
             hashes_sizes = pool.map(hash_size, files)
