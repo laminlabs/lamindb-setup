@@ -152,10 +152,12 @@ def init_storage(
     region: str | None = None,
     space_uuid: UUID | None = None,
     skip_mark_storage_root: bool = False,
+    uid: str | None = None,
 ) -> tuple[
     StorageSettings,
     Literal["hub-record-not-created", "hub-record-retrieved", "hub-record-created"],
 ]:
+    """Initialize storage, reusing `uid` when retrying an existing registration."""
     import fsspec
 
     assert root is not None, "`root` argument can't be `None`"
@@ -165,13 +167,13 @@ def init_storage(
         raise ValueError(
             'Please pass a folder name that does not end or contain ".lamindb"'
         )
-    uid = os.getenv("LAMINDB_STORAGE_LNID_INIT")
     if uid is None:
-        uid = base62(12)
-    else:
-        # this means we constructed a hosted location of shape s3://bucket-name/uid
-        # within LaminHub
-        assert root_str.endswith(uid)
+        uid = os.getenv("LAMINDB_STORAGE_LNID_INIT")
+        if uid is None:
+            uid = base62(12)
+        else:
+            # Hosted locations constructed within LaminHub embed their UID.
+            assert root_str.endswith(uid)
     if root_str.startswith("create-s3"):
         from ._hub_core import get_default_bucket_for_instance
 
