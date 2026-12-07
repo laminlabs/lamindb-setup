@@ -273,9 +273,10 @@ class AWSOptionsManager:
                 # this option is needed for correct uploads to R2
                 # TODO: maybe set max_pool_connections=64 here also
                 path = UPath(path, fixed_upload_size=True)
-            if not endpoint_is_trusted(endpoint_url) and not any(
-                key in path.storage_options
-                for key in ("anon", "key", "secret", "profile")
+            # options can come from the root's query, so only an explicit key and
+            # secret (which never are the user's ambient credentials) are kept
+            if not endpoint_is_trusted(endpoint_url) and not (
+                "key" in path.storage_options and "secret" in path.storage_options
             ):
                 if endpoint_url not in _warned_untrusted_endpoints:
                     _warned_untrusted_endpoints.add(endpoint_url)

@@ -32,6 +32,9 @@ def test_endpoint_url(monkeypatch):
     # any other endpoint gets no credentials unless the user trusts it
     untrusted = "s3://bucket/key?endpoint_url=http://minio.example.com:9000"
     assert StorageSettings(untrusted).root.storage_options["anon"]
+    # the root's query cannot opt back into the user's credentials
+    for query in ("&profile=default", "&anon=false"):
+        assert StorageSettings(untrusted + query).root.storage_options["anon"] is True
     monkeypatch.setenv("LAMIN_S3_TRUSTED_ENDPOINTS", "minio.example.com:9000")
     assert "anon" not in StorageSettings(untrusted).root.storage_options
 
