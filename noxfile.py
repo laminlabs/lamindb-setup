@@ -31,7 +31,7 @@ def install(session: nox.Session, group: str) -> None:
     no_deps_packages = "git+https://github.com/laminlabs/pertdb git+https://github.com/laminlabs/lamin-cli"
     # Exercise the actual guard migration until lamindb#4044 is merged.
     lamindb_ref = (
-        "@4c9304e43cb878aad7ea10947fcb1b6350cadeaa" if group == "hub-cloud" else ""
+        "@c8f728db6e8e459726e98ecbf0c40694665662cd" if group == "hub-cloud" else ""
     )
     modules_deps = f"""uv pip install --system "lamindb-core[full] @ git+https://github.com/laminlabs/lamindb{lamindb_ref}"
 uv pip install --system --no-deps {no_deps_packages}

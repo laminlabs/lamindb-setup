@@ -6,6 +6,7 @@ from .core._logger import logger
 from .core._settings import settings
 
 if TYPE_CHECKING:
+    from django.db.models import Model
     from lamindb.models import Branch
 
 
@@ -26,6 +27,25 @@ def _resolve_branch(branch: str | Branch) -> Branch:
     return branch_record
 
 
+def _get_merge_models() -> list[type[Model]]:
+    """Return loaded models whose branch membership the client can move."""
+    from django.apps import apps
+    from lamindb.models import SQLRecord
+    from lamindb.models.sqlrecord import BRANCH_SENSITIVE_BLOCK_MODEL_NAMES
+
+    sqlrecord_models = [
+        m
+        for m in apps.get_models()
+        if issubclass(m, SQLRecord) and not m._meta.abstract
+    ]
+    attached_block_models = [
+        model
+        for model_name in sorted(BRANCH_SENSITIVE_BLOCK_MODEL_NAMES)
+        if (model := apps.get_model("lamindb", model_name)) is not None
+    ]
+    return list(dict.fromkeys([*sqlrecord_models, *attached_block_models]))
+
+
 def merge(branch: str | Branch, *, target: str | Branch | None = None) -> None:
     """Merge a source branch into a target branch atomically.
 
@@ -41,14 +61,11 @@ def merge(branch: str | Branch, *, target: str | Branch | None = None) -> None:
         PermissionError: If the PostgreSQL completion guard is missing or disabled,
             the source branch cannot be updated, or source records remain.
     """
-    from django.apps import apps
     from django.db import NotSupportedError, connection, transaction
-    from lamindb.models import SQLRecord
     from lamindb.models._is_versioned import (
         IsVersioned,
         reconcile_is_latest_within_branch,
     )
-    from lamindb.models.sqlrecord import BRANCH_SENSITIVE_BLOCK_MODEL_NAMES
 
     source = _resolve_branch(branch)
     target_branch: Branch = (
@@ -58,17 +75,7 @@ def merge(branch: str | Branch, *, target: str | Branch | None = None) -> None:
         logger.important("source and target branch are identical, nothing to merge")
         return
 
-    sqlrecord_models = [
-        m
-        for m in apps.get_models()
-        if issubclass(m, SQLRecord) and not m._meta.abstract
-    ]
-    attached_block_models = [
-        model
-        for model_name in sorted(BRANCH_SENSITIVE_BLOCK_MODEL_NAMES)
-        if (model := apps.get_model("lamindb", model_name)) is not None
-    ]
-    models = list(dict.fromkeys([*sqlrecord_models, *attached_block_models]))
+    models = _get_merge_models()
     if not models:
         return
 
