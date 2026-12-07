@@ -7,7 +7,7 @@ from lamindb_setup.core._settings_storage import StorageSettings
 from lamindb_setup.core.upath import S3Path, UPath
 
 
-def test_endpoint_url():
+def test_endpoint_url(monkeypatch):
     # test passing endpoint_url in the path string
     ssettings = StorageSettings("s3://bucket/key?endpoint_url=http://localhost:8000/s3")
     assert (
@@ -27,6 +27,13 @@ def test_endpoint_url():
     assert ssettings.root.storage_options["endpoint_url"] == "http://localhost:8000/s3"
     assert isinstance(ssettings.root, S3Path)
     assert ssettings.type == "s3"
+    # a trusted endpoint (here localhost) keeps the user's own credentials
+    assert "anon" not in ssettings.root.storage_options
+    # any other endpoint gets no credentials unless the user trusts it
+    untrusted = "s3://bucket/key?endpoint_url=http://minio.example.com:9000"
+    assert StorageSettings(untrusted).root.storage_options["anon"]
+    monkeypatch.setenv("LAMIN_S3_TRUSTED_ENDPOINTS", "minio.example.com:9000")
+    assert "anon" not in StorageSettings(untrusted).root.storage_options
 
 
 def test_get_default_bucket_for_instance():

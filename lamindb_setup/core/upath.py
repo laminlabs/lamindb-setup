@@ -29,7 +29,11 @@ from upath.registry import register_implementation
 from lamindb_setup.errors import StorageNotEmpty
 
 from ._asyncio_write_spin import repair_spurious_write_errors
-from ._aws_options import HOSTED_BUCKETS, get_user_aws_options_manager
+from ._aws_options import (
+    HOSTED_BUCKETS,
+    endpoint_is_trusted,
+    get_user_aws_options_manager,
+)
 from ._deprecated import deprecated
 from ._gcp_options import get_user_gcp_options_manager
 from ._logger import logger
@@ -1141,7 +1145,11 @@ def get_storage_region(path: S3Path | str) -> str | None:
             endpoint_url = None
         session = botocore.session.get_session()
         credentials = session.get_credentials()
-        if credentials is None or credentials.access_key is None:
+        if (
+            credentials is None
+            or credentials.access_key is None
+            or (endpoint_url and not endpoint_is_trusted(endpoint_url))
+        ):
             config = Config(signature_version=botocore.session.UNSIGNED)
         else:
             config = None

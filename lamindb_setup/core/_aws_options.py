@@ -36,6 +36,28 @@ def _keep_trailing_slash(path_str: str) -> str:
 # set anon=True for these buckets if credentials fail for a public bucket to be expanded
 PUBLIC_BUCKETS: tuple[str, ...] = ("cellxgene-data-public", "bionty-assets")
 
+_warned_untrusted_endpoints: set[str] = set()
+
+
+def endpoint_is_trusted(endpoint_url: str) -> bool:
+    """Whether the user's own AWS credentials may be sent to this S3 endpoint.
+
+    A storage root such as `s3://bucket?endpoint_url=...` can come from an instance,
+    so only AWS, Cloudflare R2, the local machine and the hosts listed in
+    `LAMIN_S3_TRUSTED_ENDPOINTS` (comma-separated) receive them.
+    """
+    from urllib.parse import urlsplit
+
+    host = (urlsplit(endpoint_url).hostname or "").lower()
+    trusted = {"localhost", "127.0.0.1", "::1", "r2.cloudflarestorage.com"}
+    for entry in os.getenv("LAMIN_S3_TRUSTED_ENDPOINTS", "").split(","):
+        if entry := entry.strip().lower():
+            url = entry if "://" in entry else f"//{entry}"
+            trusted.add(urlsplit(url).hostname or entry)
+    return host in trusted or host.endswith(
+        (".amazonaws.com", ".r2.cloudflarestorage.com")
+    )
+
 
 def _load_s3_anon_from_system_env() -> bool:
     """Load lamindb_s3_anon from system.env if it exists (avoids circular import)."""
@@ -251,6 +273,17 @@ class AWSOptionsManager:
                 # this option is needed for correct uploads to R2
                 # TODO: maybe set max_pool_connections=64 here also
                 path = UPath(path, fixed_upload_size=True)
+            if not endpoint_is_trusted(endpoint_url) and not any(
+                key in path.storage_options
+                for key in ("anon", "key", "secret", "profile")
+            ):
+                if endpoint_url not in _warned_untrusted_endpoints:
+                    _warned_untrusted_endpoints.add(endpoint_url)
+                    logger.warning(
+                        f"accessing {endpoint_url} anonymously, add its host to"
+                        " LAMIN_S3_TRUSTED_ENDPOINTS to use your AWS credentials there"
+                    )
+                path = UPath(path, anon=True)
             return path
 
         path_str = _keep_trailing_slash(path.as_posix())
