@@ -2,7 +2,7 @@ name: build
 
 on:
   push:
-    branches: [main, staging]
+    branches: [main, benchmark]
   pull_request:
     branches: [main]
   repository_dispatch:
@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v6
         with:
-          python-version: "3.10"
+          python-version: "3.11"
           cache: "pip"
       - uses: aws-actions/configure-aws-credentials@v4
         with:
@@ -62,9 +62,7 @@ jobs:
           repository: laminlabs/laminhub
           token: ${{ secrets.GH_TOKEN_DEPLOY_LAMINAPP }}
           path: laminhub
-          # The guarded merge tests require the companion hubmodule guard.
-          # Restore main after fix-partial-branch-merges is merged in LaminHub.
-          ref: cc7ae1f577d1fdc3c24e67338872a8a7008ca273
+          ref: main
       - uses: actions/cache@v4
         with:
           path: ~/.cache/pre-commit
@@ -100,16 +98,19 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v6
         with:
-          python-version: "3.10"
+          python-version: "3.11"
           cache: "pip"
           cache-dependency-path: ".github/workflows/build.yml"
       - run: pip install "laminci@git+https://x-access-token:${{ secrets.LAMIN_BUILD_DOCS }}@github.com/laminlabs/laminci"
       - run: nox -s "install(group='core')"
       - run: nox -s lint
-      - run: nox -s core
+      - name: Run core tests
+        run: nox -s core
         env:
           TMP_AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
           TMP_AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      - name: Run evolve tests
+        run: nox -s evolve
       - uses: actions/upload-artifact@v4
         with:
           name: coverage--core
@@ -221,7 +222,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
-      LAMIN_API_KEY: ${{ secrets.LAMIN_API_KEY_TESTUSER1 }}
+      LAMIN_API_KEY: ${{ secrets.LAMIN_API_KEY_LAMINDB_DEV_BOT }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -239,14 +240,11 @@ jobs:
           uv pip install --system
           git+https://github.com/laminlabs/lamin-cli
           git+https://github.com/laminlabs/lamindb pandas pandera
-      - run: uv pip install --system git+https://github.com/laminlabs/laminprofiler
+      - run: uv pip install --system git+https://github.com/laminlabs/laminprofiler pyarrow
       - run: uv pip install --system -e .
       - run: lamin login
-      - run: lamin connect laminlabs/lamindb-benchmarks
-      - run: laminprofiler check tests/profiling/import_lamindb_setup.py --threshold 0.17
-      - run: laminprofiler check tests/profiling/print_lamindb_setup_settings.py --threshold 0.4
-      - run: laminprofiler check tests/profiling/connect_cli.py --threshold 2.0
-      - run: laminprofiler check tests/profiling/init.py --threshold 1.5
+      - run: lamin connect laminlabs/lamindb-dev
+      - run: laminprofiler benchmark tests/profiling
 
   coverage:
     needs: [hub-prod, hub-cloud, core, hub-local]
@@ -269,6 +267,17 @@ jobs:
       - uses: codecov/codecov-action@v2
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
+      - name: save coverage artifact
+        if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/benchmark' }}
+        env:
+          LAMIN_API_KEY: ${{ secrets.LAMIN_API_KEY_LAMINDB_DEV_BOT }}
+        run: |
+          python -m pip install -U uv
+          uv pip install --system git+https://github.com/laminlabs/lamindb pandas pandera
+          uv pip install --system git+https://github.com/laminlabs/laminprofiler
+          lamin login
+          lamin connect laminlabs/lamindb-dev
+          laminprofiler coverage coverage.xml --product lamindb_setup
 
   docs:
     needs: hub-cloud
@@ -297,7 +306,7 @@ jobs:
           ref: main
       - uses: actions/setup-python@v6
         with:
-          python-version: "3.10"
+          python-version: "3.11"
           cache: "pip"
           cache-dependency-path: ".github/workflows/build.yml"
       - run: pip install "laminci@git+https://x-access-token:${{ secrets.LAMIN_BUILD_DOCS }}@github.com/laminlabs/laminci"

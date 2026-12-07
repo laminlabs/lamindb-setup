@@ -70,10 +70,11 @@ def check_whether_migrations_in_sync(db_version_str: str):
         # logger.important("consider migrating your database: lamin migrate deploy")
 
 
+# keep this docstring in sync with lamindb_cli._migration
 class migrate:
-    """Manage database migrations.
+    """Manage migrations of the SQL database.
 
-    Unless you maintain your own schema modules with your own Django models, you won't need this.
+    You only need to migrate your SQL database if you maintain your own Django models.
 
     Examples:
 
@@ -132,15 +133,10 @@ class migrate:
         cls, package_name: str | None = None, number: int | None = None
     ) -> None:
         """Deploy a migration."""
-        from lamindb_setup._connect_instance import connect
-
         isettings = settings.instance
-        is_managed_by_hub = isettings.is_managed_by_hub
-
-        if is_managed_by_hub and "root" not in isettings.db:
-            # ensure we connect with the root user
-            connect(use_root_db_user=True)
-            assert "root" in (instance_db := settings.instance.db), instance_db
+        # lambda migrations run on the hub; a manual deploy must use the root db user
+        if isettings.is_managed_by_hub:
+            assert "root" in isettings.db, isettings.db
         # this is needed to avoid connecting on importing apps inside setup_django process
         setup_django_disable_autoconnect = disable_auto_connect(setup_django)
         # this sets up django and deploys the migrations

@@ -29,7 +29,11 @@ def lint(session: nox.Session) -> None:
 )
 def install(session: nox.Session, group: str) -> None:
     no_deps_packages = "git+https://github.com/laminlabs/pertdb git+https://github.com/laminlabs/lamin-cli"
-    modules_deps = f"""uv pip install --system "git+https://github.com/laminlabs/lamindb[full]"
+    # Exercise the actual guard migration until lamindb#4044 is merged.
+    lamindb_ref = (
+        "@4c9304e43cb878aad7ea10947fcb1b6350cadeaa" if group == "hub-cloud" else ""
+    )
+    modules_deps = f"""uv pip install --system "lamindb-core[full] @ git+https://github.com/laminlabs/lamindb{lamindb_ref}"
 uv pip install --system --no-deps {no_deps_packages}
 uv pip install --system git+https://github.com/laminlabs/bionty
 """
@@ -63,7 +67,8 @@ uv pip install --system git+https://github.com/laminlabs/bionty
     elif group == "connectivity":
         cmds = modules_deps.strip()
     # current package
-    cmds += """\nuv pip install --system -e '.[aws,dev]'"""
+    extras = "aws,dev,evolve" if group == "core" else "aws,dev"
+    cmds += f"\nuv pip install --system -e '.[{extras}]'"
 
     # above downgrades django
     if group == "hub-local":
@@ -74,8 +79,6 @@ uv pip install --system git+https://github.com/laminlabs/bionty
         cmds += "\nuv pip install --system -e ./laminhub/backend/services/aws"
         cmds += "\nuv pip install --system -e ./laminhub/backend/services/aws/lambda_functions/lamindb/utils"
         cmds += "\nuv pip install --system --no-deps -e ./laminhub/backend/services/instancedb/hubmodule"
-        # check that just installing psycopg (psycopg3) doesn't break fine-grained access
-        cmds += "\nuv pip install --system psycopg[binary]"
         # force new supabase
         cmds += "\nuv pip install --system 'supabase>=2.20.0,<=2.24.0'"
 
@@ -101,6 +104,8 @@ def build(session: nox.Session, group: str, lamin_env: str):
         run(session, f"pytest {COVERAGE_ARGS} ./tests/hub-prod", env=env)
         run(session, f"pytest -s {COVERAGE_ARGS} ./docs/hub-prod", env=env)
     elif group == "hub-cloud":
+        # Docs are a separate pytest root, so they do not load tests/hub-cloud/conftest.py.
+        env["EXTERNAL_CACHE_DISABLED"] = "true"
         run(session, f"pytest {COVERAGE_ARGS} ./tests/hub-cloud", env=env)
         run(session, f"pytest -s {COVERAGE_ARGS} ./docs/hub-cloud", env=env)
 
@@ -127,6 +132,11 @@ def core(session: nox.Session):
     del os.environ["AWS_ACCESS_KEY_ID"]
     del os.environ["AWS_SECRET_ACCESS_KEY"]
     run(session, f"pytest {COVERAGE_ARGS} ./tests/core", env=os.environ)
+
+
+@nox.session
+def evolve(session: nox.Session):
+    run(session, f"pytest {COVERAGE_ARGS} ./tests/evolve")
 
 
 @nox.session

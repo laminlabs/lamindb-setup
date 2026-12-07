@@ -17,32 +17,31 @@ def merge_records(request):
         source.delete(permanent=True)
 
 
-@pytest.fixture
-def without_merge_guard():
+@pytest.fixture(params=["missing", "disabled"])
+def without_merge_guard(request):
     from django.db import connection
+    from django.db.migrations.executor import MigrationExecutor
 
     if connection.vendor != "postgresql":
-        pytest.skip("PostgreSQL row-level security is required")
-    with connection.cursor() as cursor:
-        cursor.execute(
-            "SELECT tgenabled FROM pg_trigger "
-            "WHERE tgrelid = 'lamindb_branch'::regclass "
-            "AND tgname = 'lamindb_require_empty_merged_branch'"
-        )
-        guard = cursor.fetchone()
-        active = guard is not None and guard[0] in ("O", "A")
-        if active:
+        pytest.skip("PostgreSQL completion guard is required")
+    if request.param == "missing":
+        MigrationExecutor(connection).migrate([("lamindb", "0193_v2_9_part_2")])
+    else:
+        with connection.cursor() as cursor:
             cursor.execute(
                 "ALTER TABLE lamindb_branch DISABLE TRIGGER lamindb_require_empty_merged_branch"
             )
     try:
         yield
     finally:
-        if active:
-            enable = "ENABLE ALWAYS" if guard[0] == "A" else "ENABLE"
+        if request.param == "missing":
+            MigrationExecutor(connection).migrate(
+                [("lamindb", "0194_guard_branch_merge")]
+            )
+        else:
             with connection.cursor() as cursor:
                 cursor.execute(
-                    f"ALTER TABLE lamindb_branch {enable} TRIGGER lamindb_require_empty_merged_branch"
+                    "ALTER TABLE lamindb_branch ENABLE TRIGGER lamindb_require_empty_merged_branch"
                 )
 
 
@@ -73,7 +72,7 @@ def test_merge_rejects_stale_guard_state(
 ):
     from contextlib import closing
 
-    import psycopg2
+    import psycopg
     from django.db import NotSupportedError, connection, transaction
 
     source, target, feature, label = merge_records
@@ -97,7 +96,7 @@ def test_merge_rejects_stale_guard_state(
                 cursor.execute(f"SET TRANSACTION ISOLATION LEVEL {isolation}")
                 cursor.execute("SELECT 1")  # Fix the snapshot before guard removal.
             with (
-                closing(psycopg2.connect(ln.setup.settings.instance.db)) as admin,
+                closing(psycopg.connect(ln.setup.settings.instance.db)) as admin,
                 admin,
                 admin.cursor() as cursor,
             ):
@@ -139,7 +138,7 @@ def test_merge_checks_records_committed_after_snapshot(
 ):
     from contextlib import closing
 
-    import psycopg2
+    import psycopg
     from django.db import IntegrityError, NotSupportedError, connection, transaction
 
     source, target, feature, label = merge_records
@@ -148,7 +147,7 @@ def test_merge_checks_records_committed_after_snapshot(
             cursor.execute(f"SET TRANSACTION ISOLATION LEVEL {isolation}")
             cursor.execute("SELECT 1")  # Fix the snapshot before the concurrent insert.
         with (
-            closing(psycopg2.connect(ln.setup.settings.instance.db)) as admin,
+            closing(psycopg.connect(ln.setup.settings.instance.db)) as admin,
             admin,
             admin.cursor() as cursor,
         ):
@@ -180,7 +179,7 @@ def test_merge_checks_records_committed_after_snapshot(
 def test_merge_prevents_concurrent_guard_removal(request):
     from contextlib import closing
 
-    import psycopg2
+    import psycopg
     from django.db import connection
 
     if connection.vendor != "postgresql":
@@ -197,18 +196,18 @@ def test_merge_prevents_concurrent_guard_removal(request):
 
     source, target, feature, label = request.getfixturevalue("merge_records")
     removal_attempted = False
-    with closing(psycopg2.connect(ln.setup.settings.instance.db)) as admin:
+    with closing(psycopg.connect(ln.setup.settings.instance.db)) as admin:
 
         def remove_guard_after_check(execute, sql, params, many, context):
             nonlocal removal_attempted
             result = execute(sql, params, many, context)
             if not removal_attempted and "FROM pg_trigger" in sql:
                 removal_attempted = True
-                # This is the same removal used by hubmodule deployment. The
-                # source lock must already protect the observed guard lifetime.
+                # The source lock must protect the observed guard lifetime,
+                # including concurrent migration reversal.
                 with admin, admin.cursor() as cursor:
                     cursor.execute("SET LOCAL lock_timeout = '100ms'")
-                    with pytest.raises(psycopg2.errors.LockNotAvailable):
+                    with pytest.raises(psycopg.errors.LockNotAvailable):
                         cursor.execute(
                             "DROP FUNCTION public.lamindb_require_empty_merged_branch() CASCADE"
                         )
@@ -402,7 +401,9 @@ def test_merge_handles_hidden_records(registry, hidden_branch, request):
 @pytest.mark.parametrize(
     "access", ["restricted", "superuser", "owner", "force_owner", "bypass"]
 )
-def test_merge_requires_guard_only_for_active_rls(without_merge_guard, access, request):
+def test_merge_requires_guard_for_all_postgres_connections(
+    without_merge_guard, access, request
+):
     from django.db import connection
 
     source, target, feature, label = request.getfixturevalue("merge_records")
@@ -426,11 +427,18 @@ def test_merge_requires_guard_only_for_active_rls(without_merge_guard, access, r
         if access != "superuser":
             with connection.cursor() as cursor:
                 cursor.execute(f"SET ROLE {role}")
-        if access in ("restricted", "force_owner"):
-            with pytest.raises(PermissionError, match="update hubmodule"):
+        updates = []
+
+        def observe_updates(execute, sql, params, many, context):
+            if sql.lstrip().upper().startswith("UPDATE "):
+                updates.append(sql)
+            return execute(sql, params, many, context)
+
+        with connection.execute_wrapper(observe_updates):
+            with pytest.raises(PermissionError, match="migrate this instance.*0194"):
                 ln.setup.merge(source, target=target)
-        else:
-            ln.setup.merge(source, target=target)
+        assert not updates
+        assert source.status == "standalone"
     finally:
         with connection.cursor() as cursor:
             cursor.execute("RESET ROLE")
@@ -443,20 +451,16 @@ def test_merge_requires_guard_only_for_active_rls(without_merge_guard, access, r
     source.refresh_from_db()
     for item in (feature, label):
         item.refresh_from_db()
-        assert item.branch_id == (
-            source.id if access in ("restricted", "force_owner") else target.id
-        )
-    assert source.status == (
-        "standalone" if access in ("restricted", "force_owner") else "merged"
-    )
+        assert item.branch_id == source.id
+    assert source.status == "standalone"
 
 
 @pytest.mark.parametrize("row_security", ["on", "off"])
-def test_merge_without_guard_checks_unloaded_tables(
-    without_merge_guard, merge_records, row_security
-):
-    from django.db import connection, transaction
+def test_merge_guard_checks_unloaded_tables(merge_records, row_security):
+    from django.db import IntegrityError, connection, transaction
 
+    if connection.vendor != "postgresql":
+        pytest.skip("PostgreSQL completion guard is required")
     source, target, feature, label = merge_records
     table = connection.ops.quote_name(f"merge_unloaded_{source.uid}")
     with connection.cursor() as cursor:
@@ -474,9 +478,7 @@ def test_merge_without_guard_checks_unloaded_tables(
                 cursor.execute(
                     "SELECT set_config('row_security', %s, true)", [row_security]
                 )
-            with pytest.raises(
-                PermissionError, match="some records could not be moved"
-            ):
+            with pytest.raises(IntegrityError, match="source records remain"):
                 ln.setup.merge(source, target=target)
             assert source.status == "standalone"
             for item in (feature, label):
@@ -499,62 +501,6 @@ def test_merge_without_guard_checks_unloaded_tables(
     finally:
         with connection.cursor() as cursor:
             cursor.execute(f"DROP TABLE {table}")
-
-
-def test_merge_without_guard_rejects_rls_enabled_during_merge(
-    without_merge_guard, merge_records
-):
-    from contextlib import closing
-
-    import psycopg2
-    from django.db import ProgrammingError, connection, transaction
-
-    source, target, feature, label = merge_records
-    role = connection.ops.quote_name(f"merge_rls_change_{source.uid}")
-    enabled = False
-
-    def enable_rls(execute, sql, params, many, context):
-        nonlocal enabled
-        if not enabled and sql.lstrip().upper().startswith("UPDATE "):
-            with (
-                closing(psycopg2.connect(ln.setup.settings.instance.db)) as admin,
-                admin,
-                admin.cursor() as cursor,
-            ):
-                cursor.execute("SET LOCAL lock_timeout = '3s'")
-                cursor.execute("ALTER TABLE lamindb_feature ENABLE ROW LEVEL SECURITY")
-            enabled = True
-        return execute(sql, params, many, context)
-
-    with connection.cursor() as cursor:
-        cursor.execute(f"CREATE ROLE {role} NOLOGIN")
-        cursor.execute(f"GRANT USAGE ON SCHEMA public TO {role}")
-        cursor.execute(f"GRANT SELECT, UPDATE ON ALL TABLES IN SCHEMA public TO {role}")
-    try:
-        with connection.cursor() as cursor:
-            cursor.execute(f"SET ROLE {role}")
-        with transaction.atomic():
-            with connection.cursor() as cursor:
-                cursor.execute("SHOW row_security")
-                previous = cursor.fetchone()[0]
-            with connection.execute_wrapper(enable_rls):
-                with pytest.raises(ProgrammingError, match="row-level security"):
-                    ln.setup.merge(source, target=target)
-            assert enabled
-            with connection.cursor() as cursor:
-                cursor.execute("SHOW row_security")
-                assert cursor.fetchone()[0] == previous
-    finally:
-        with connection.cursor() as cursor:
-            cursor.execute("RESET ROLE")
-            cursor.execute("ALTER TABLE lamindb_feature DISABLE ROW LEVEL SECURITY")
-            cursor.execute(f"DROP OWNED BY {role}")
-            cursor.execute(f"DROP ROLE {role}")
-    source.refresh_from_db()
-    assert source.status == "standalone"
-    for item in (feature, label):
-        item.refresh_from_db()
-        assert item.branch_id == source.id
 
 
 @pytest.mark.parametrize("failure_stage", ["reconciliation", "branch_status"])

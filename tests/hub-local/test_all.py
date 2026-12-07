@@ -35,7 +35,6 @@ from lamindb_setup.core._settings_storage import init_storage as init_storage_ba
 from lamindb_setup.core._settings_store import instance_settings_file
 from laminhub_rest.core.instance_collaborator import InstanceCollaboratorHandler
 from laminhub_rest.core.organization import OrganizationMemberHandler
-from sqlalchemy.exc import OperationalError as SQLAlchemy_OperationalError
 from supabase_functions.errors import FunctionsHttpError
 
 
@@ -74,13 +73,11 @@ def test_db_user(
     instance_id_hex = create_myinstance["id"]
     instance_id = UUID(instance_id_hex)
 
-    # check non-fine-grained access db user
+    # Instance admins cannot retrieve legacy root credentials.
     db_user = select_db_user_by_instance(
         instance_id=instance_id_hex, client=admin_client, fine_grained_access=False
     )
-    assert db_user["name"] == "postgres"
-    assert db_user["password"] == "pwd"
-    assert db_user["type"] == "write"
+    assert db_user is None
     # check fine-grained access db user
     db_user = select_db_user_by_instance(
         instance_id=instance_id_hex, client=admin_client, fine_grained_access=True
@@ -103,27 +100,16 @@ def test_db_user(
     )
     assert db_collaborator is None
     # now add testreader1 as a collaborator
-    try:
-        OrganizationMemberHandler(admin_client).add(
-            organization_id=UUID(create_myinstance["account_id"]),
-            account_id=reader_settings._uuid,
-            role="member",
-        )
-    except KeyError:
-        # we don't set LAMIN_API_KEY, so broadcasting cache invalidation fails
-        # it should still be fine with adding to the organization
-        pass
-    try:
-        InstanceCollaboratorHandler(admin_client).add(
-            account_id=reader_settings._uuid,
-            instance_id=instance_id,
-            role="read",
-        )
-    except SQLAlchemy_OperationalError:
-        # the function above tries to write to the db
-        # but the db for this instance is dummy
-        # the insertion in the supabase table succeeds anyways
-        pass
+    OrganizationMemberHandler(admin_client).add(
+        organization_id=UUID(create_myinstance["account_id"]),
+        account_id=reader_settings._uuid,
+        role="member",
+    )
+    InstanceCollaboratorHandler(admin_client).add(
+        account_id=reader_settings._uuid,
+        instance_id=instance_id,
+        role="read",
+    )
     # check that this was successful and can be read by the reader
     db_collaborator = select_collaborator(
         instance_id=instance_id_hex,
@@ -227,7 +213,6 @@ def test_connect_instance_hub(create_myinstance, create_testadmin1_session):
     instance, _ = _connect_instance_hub(
         owner=owner,
         name=name,
-        use_root_db_user=False,
         use_proxy_db=False,
         client=anon_client,
     )

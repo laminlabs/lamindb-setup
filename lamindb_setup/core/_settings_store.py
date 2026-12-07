@@ -17,7 +17,7 @@ else:
     settings_dir = Path.home() / ".lamin"
 
 try:
-    settings_dir.mkdir(parents=True, exist_ok=True)
+    settings_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
 except Exception as e:
     logger.warning(f"Failed to create lamin settings directory at {settings_dir}: {e}")
 
@@ -189,7 +189,7 @@ def _load_env_to_kwargs(
     prefix: str,
 ) -> dict[str, Any]:
     path = Path(path) if isinstance(path, str) else path
-    raw = dotenv_values(path)
+    raw = dotenv_values(path, interpolate=False)
     type_hints = get_type_hints(cls)
     flds = {f.name: f for f in fields(cls)}
     optional = {
