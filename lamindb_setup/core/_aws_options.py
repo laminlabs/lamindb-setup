@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from typing import TYPE_CHECKING, Any
 
 from dotenv import dotenv_values
@@ -38,12 +39,20 @@ PUBLIC_BUCKETS: tuple[str, ...] = ("cellxgene-data-public", "bionty-assets")
 
 _warned_untrusted_endpoints: set[str] = set()
 
+# S3 itself, not all of amazonaws.com: EC2, API Gateway or ELB hosts there are
+# run by AWS customers, e.g. s3.eu-central-1.amazonaws.com,
+# bucket.s3-us-west-2.amazonaws.com, s3.dualstack.us-east-1.amazonaws.com
+_AWS_S3_HOST = re.compile(
+    r"([a-z0-9.-]+\.)?s3([.-](fips|dualstack|accelerate|accesspoint"
+    r"|[a-z]{2}(-gov)?-[a-z]+-\d))*\.amazonaws\.com(\.cn)?"
+)
+
 
 def endpoint_is_trusted(endpoint_url: str) -> bool:
     """Whether the user's own AWS credentials may be sent to this S3 endpoint.
 
     A storage root such as `s3://bucket?endpoint_url=...` can come from an instance,
-    so only AWS, Cloudflare R2, the local machine and the hosts listed in
+    so only AWS S3, Cloudflare R2, the local machine and the hosts listed in
     `LAMIN_S3_TRUSTED_ENDPOINTS` (comma-separated) receive them.
     """
     from urllib.parse import urlsplit
@@ -54,8 +63,10 @@ def endpoint_is_trusted(endpoint_url: str) -> bool:
         if entry := entry.strip().lower():
             url = entry if "://" in entry else f"//{entry}"
             trusted.add(urlsplit(url).hostname or entry)
-    return host in trusted or host.endswith(
-        (".amazonaws.com", ".r2.cloudflarestorage.com")
+    return (
+        host in trusted
+        or host.endswith(".r2.cloudflarestorage.com")
+        or _AWS_S3_HOST.fullmatch(host) is not None
     )
 
 

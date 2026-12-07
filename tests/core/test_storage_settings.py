@@ -35,6 +35,19 @@ def test_endpoint_url(monkeypatch):
     # the root's query cannot opt back into the user's credentials
     for query in ("&profile=default", "&anon=false"):
         assert StorageSettings(untrusted + query).root.storage_options["anon"] is True
+    # S3 itself is trusted, other hosts under amazonaws.com are not
+    for host, trusted in [
+        ("s3.amazonaws.com", True),
+        ("s3.eu-central-1.amazonaws.com", True),
+        ("bucket.s3-us-west-2.amazonaws.com", True),
+        ("s3-fips.dualstack.us-gov-west-1.amazonaws.com", True),
+        ("s3.cn-north-1.amazonaws.com.cn", True),
+        ("ec2-1-2-3-4.compute-1.amazonaws.com", False),
+        ("abc.execute-api.us-east-1.amazonaws.com", False),
+        ("s3-x-123.us-east-1.elb.amazonaws.com", False),
+    ]:
+        root = StorageSettings(f"s3://bucket?endpoint_url=https://{host}").root
+        assert ("anon" not in root.storage_options) is trusted, host
     monkeypatch.setenv("LAMIN_S3_TRUSTED_ENDPOINTS", "minio.example.com:9000")
     assert "anon" not in StorageSettings(untrusted).root.storage_options
 
