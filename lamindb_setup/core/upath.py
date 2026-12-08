@@ -29,7 +29,13 @@ from upath.registry import register_implementation
 from lamindb_setup.errors import StorageNotEmpty
 
 from ._asyncio_write_spin import repair_spurious_write_errors
-from ._aws_options import HOSTED_BUCKETS, get_user_aws_options_manager
+from ._aws_options import (
+    HOSTED_BUCKETS,
+    _warn_untrusted_endpoint,
+    anonymize_untrusted_endpoint,
+    endpoint_is_trusted,
+    get_user_aws_options_manager,
+)
 from ._deprecated import deprecated
 from ._gcp_options import get_user_gcp_options_manager
 from ._logger import logger
@@ -1138,15 +1144,36 @@ def get_storage_region(path: S3Path | str) -> str | None:
             path_part, query = _split_path_query(path_part)
             endpoint_url = query.get("endpoint_url", [None])[0]
         else:
+            query = {}
             endpoint_url = None
+        # key and secret in the query are explicit credentials. A session there
+        # is not a botocore session, so without a key and secret an untrusted
+        # endpoint stays unsigned.
+        key = query.get("key", [None])[0]
+        secret = query.get("secret", [None])[0]
+        untrusted_endpoint = (
+            endpoint_url
+            if endpoint_url and not endpoint_is_trusted(endpoint_url)
+            else None
+        )
         session = botocore.session.get_session()
         credentials = session.get_credentials()
-        if credentials is None or credentials.access_key is None:
+        client_kwargs = {}
+        if key and secret:
+            client_kwargs["aws_access_key_id"] = key
+            client_kwargs["aws_secret_access_key"] = secret
+            if token := query.get("token", [None])[0]:
+                client_kwargs["aws_session_token"] = token
+            config = None
+        elif untrusted_endpoint:
+            _warn_untrusted_endpoint(untrusted_endpoint)
+            config = Config(signature_version=botocore.session.UNSIGNED)
+        elif credentials is None or credentials.access_key is None:
             config = Config(signature_version=botocore.session.UNSIGNED)
         else:
             config = None
         s3_client = session.create_client(
-            "s3", endpoint_url=endpoint_url, config=config
+            "s3", endpoint_url=endpoint_url, config=config, **client_kwargs
         )
         try:
             response = s3_client.head_bucket(Bucket=bucket)
@@ -1155,6 +1182,9 @@ def get_storage_region(path: S3Path | str) -> str | None:
             if response.get("Error", {}).get("Code") == "404":
                 raise exc
     else:
+        # s3fs uses the path's aiobotocore session when one is set; otherwise an
+        # untrusted endpoint must not receive ambient credentials
+        upath = anonymize_untrusted_endpoint(upath)
         upath = get_user_aws_options_manager()._path_inject_options(upath)
         try:
             response = upath.fs.call_s3("head_bucket", Bucket=bucket)
