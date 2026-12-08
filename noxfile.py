@@ -29,7 +29,11 @@ def lint(session: nox.Session) -> None:
 )
 def install(session: nox.Session, group: str) -> None:
     no_deps_packages = "git+https://github.com/laminlabs/pertdb git+https://github.com/laminlabs/lamin-cli"
-    modules_deps = f"""uv pip install --system "git+https://github.com/laminlabs/lamindb[full]"
+    # Exercise the actual guard migration until lamindb#4044 is merged.
+    lamindb_ref = (
+        "@c8f728db6e8e459726e98ecbf0c40694665662cd" if group == "hub-cloud" else ""
+    )
+    modules_deps = f"""uv pip install --system "lamindb-core[full] @ git+https://github.com/laminlabs/lamindb{lamindb_ref}"
 uv pip install --system --no-deps {no_deps_packages}
 uv pip install --system git+https://github.com/laminlabs/bionty
 """
@@ -77,6 +81,14 @@ uv pip install --system git+https://github.com/laminlabs/bionty
         cmds += "\nuv pip install --system --no-deps -e ./laminhub/backend/services/instancedb/hubmodule"
         # force new supabase
         cmds += "\nuv pip install --system 'supabase>=2.20.0,<=2.24.0'"
+
+    if group == "hub-cloud":
+        # Later dependency installs can replace the companion migration revision.
+        # Install it last without changing the setup package under test.
+        cmds += (
+            "\nuv pip install --system --no-deps "
+            f"git+https://github.com/laminlabs/lamindb{lamindb_ref}"
+        )
 
     [run(session, line) for line in cmds.splitlines()]
 
