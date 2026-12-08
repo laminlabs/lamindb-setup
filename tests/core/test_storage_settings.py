@@ -35,6 +35,12 @@ def test_endpoint_url(monkeypatch):
     # the root's query cannot opt back into the user's credentials
     for query in ("&profile=default", "&anon=false"):
         assert StorageSettings(untrusted + query).root.storage_options["anon"] is True
+    # a caller-supplied session is kept, so the endpoint is not forced anonymous
+    supplied_session = object()
+    with_session = UPath(untrusted, session=supplied_session)
+    root = StorageSettings(with_session).root
+    assert "anon" not in root.storage_options
+    assert root.storage_options["session"] is supplied_session
     # S3 itself is trusted, other hosts under amazonaws.com are not
     for host, trusted in [
         ("s3.amazonaws.com", True),
@@ -50,6 +56,54 @@ def test_endpoint_url(monkeypatch):
         assert ("anon" not in root.storage_options) is trusted, host
     monkeypatch.setenv("LAMIN_S3_TRUSTED_ENDPOINTS", "minio.example.com:9000")
     assert "anon" not in StorageSettings(untrusted).root.storage_options
+
+
+def test_get_storage_region_withholds_ambient_credentials(monkeypatch):
+    from lamindb_setup.core.upath import get_storage_region
+
+    seen = {}
+
+    class _RegionPath:
+        def __init__(self, options):
+            self.storage_options = options
+            self.fs = self
+
+        @staticmethod
+        def call_s3(method, Bucket):
+            return {
+                "ResponseMetadata": {
+                    "HTTPHeaders": {"x-amz-bucket-region": "eu-west-1"}
+                }
+            }
+
+    def fake_inject(self, path, managed_session=None, extra_parameters=None):
+        seen["options"] = path.storage_options
+        return _RegionPath(path.storage_options)
+
+    monkeypatch.setattr(
+        "lamindb_setup.core._aws_options.AWSOptionsManager._path_inject_options",
+        fake_inject,
+    )
+    endpoint = "http://minio.example.com:9000"
+    assert (
+        get_storage_region(UPath("s3://bucket/key", endpoint_url=endpoint))
+        == "eu-west-1"
+    )
+    assert seen["options"]["anon"] is True
+
+    supplied_session = object()
+    assert (
+        get_storage_region(
+            UPath(
+                "s3://bucket/key",
+                endpoint_url=endpoint,
+                session=supplied_session,
+            )
+        )
+        == "eu-west-1"
+    )
+    assert "anon" not in seen["options"]
+    assert seen["options"]["session"] is supplied_session
 
 
 def test_get_default_bucket_for_instance():

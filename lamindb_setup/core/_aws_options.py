@@ -70,6 +70,37 @@ def endpoint_is_trusted(endpoint_url: str) -> bool:
     )
 
 
+def _warn_untrusted_endpoint(endpoint_url: str) -> None:
+    if endpoint_url in _warned_untrusted_endpoints:
+        return
+    _warned_untrusted_endpoints.add(endpoint_url)
+    logger.warning(
+        f"accessing {endpoint_url} anonymously, add its host to"
+        " LAMIN_S3_TRUSTED_ENDPOINTS to use your AWS credentials there"
+    )
+
+
+def anonymize_untrusted_endpoint(path: UPath) -> UPath:
+    """Use anonymous access for an untrusted endpoint with no explicit credentials.
+
+    A session, or a key and secret, already on the path are kept. Trusted
+    endpoints are unchanged.
+    """
+    from upath import UPath
+
+    storage_options = path.storage_options
+    endpoint_url = storage_options.get("endpoint_url") or None
+    if (
+        not endpoint_url
+        or "session" in storage_options
+        or ("key" in storage_options and "secret" in storage_options)
+        or endpoint_is_trusted(endpoint_url)
+    ):
+        return path
+    _warn_untrusted_endpoint(endpoint_url)
+    return UPath(path, anon=True)
+
+
 def _load_s3_anon_from_system_env() -> bool:
     """Load lamindb_s3_anon from system.env if it exists (avoids circular import)."""
     system_env = system_settings_file()
@@ -284,19 +315,10 @@ class AWSOptionsManager:
                 # this option is needed for correct uploads to R2
                 # TODO: maybe set max_pool_connections=64 here also
                 path = UPath(path, fixed_upload_size=True)
-            # options can come from the root's query, so only an explicit key and
-            # secret (which never are the user's ambient credentials) are kept
-            if not endpoint_is_trusted(endpoint_url) and not (
-                "key" in path.storage_options and "secret" in path.storage_options
-            ):
-                if endpoint_url not in _warned_untrusted_endpoints:
-                    _warned_untrusted_endpoints.add(endpoint_url)
-                    logger.warning(
-                        f"accessing {endpoint_url} anonymously, add its host to"
-                        " LAMIN_S3_TRUSTED_ENDPOINTS to use your AWS credentials there"
-                    )
-                path = UPath(path, anon=True)
-            return path
+            # options can come from the root's query, so only an explicit session
+            # or key and secret (which never are the user's ambient credentials)
+            # are kept
+            return anonymize_untrusted_endpoint(path)
 
         path_str = _keep_trailing_slash(path.as_posix())
 
