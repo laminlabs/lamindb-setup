@@ -26,7 +26,7 @@ LOCAL_STORAGE_MESSAGE = "No local storage location found in current environment:
 
 def sanitize_git_repo_url(repo_url: str) -> str:
     assert repo_url.startswith("https://")
-    return repo_url.replace(".git", "")
+    return repo_url.removesuffix(".git")
 
 
 def is_local_db_url(db_url: str) -> bool:
