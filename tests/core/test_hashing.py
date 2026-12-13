@@ -14,38 +14,22 @@ from lamindb_setup.core.hashing import (
     hash_file_first_last_50MB,
     hash_from_hashes_list,
     hash_string,
-    s3_chunk_size,
     to_b64_str,
 )
 
 
 def test_compute_hash():
+    # first 16 bytes of the official BLAKE3 test vectors, in base64
     files = [
-        # file_content, hash, chunk_size, hash_type, file_size
-        ("a", "DMF1ucDxtqgxw5niaXcmYQ", None, "md5", 1),
-        ("b", "kutf_uauL-w61xx3dTFXjw", None, "md5", 1),
-        ("abc", "kAFQmDzST7DWlj99KOF_cg", None, "md5", 3),
-        ("a", "DMF1ucDxtqgxw5niaXcmYQ", 1, "md5", 1),
-        ("b", "kutf_uauL-w61xx3dTFXjw", 1, "md5", 1),
-        # below two chunks it's still a single md5 as for an S3 single-part upload
-        ("abc", "kAFQmDzST7DWlj99KOF_cg", 2, "md5", 3),
-        # the last case here triggers multi-chunk compute like an S3 multipart upload
-        ("abc", "QFTG93h-y3syMyMVWwwFgw", 1, "md5-3", 3),
+        ("", b16_to_b64("af1349b9f5f9a1a6a0404dea36dcc949"), 0),
+        ("abc", b16_to_b64("6437b3ac38465133ffb63b75273a8db5"), 3),
     ]
-    for content, hash, chunk_size, hash_type, file_size in files:
+    for content, hash, file_size in files:
         assert len(hash) == HASH_LENGTH
         filepath = Path("file_1")
         filepath.write_text(content)
-        if hash_type == "md5":
-            computed_hash_from_string = hash_string(content)
-            assert computed_hash_from_string == hash
-        computed_size, computed_hash, computed_hash_type = hash_file(
-            filepath, chunk_size=chunk_size
-        )
-        assert computed_hash == hash
-        assert computed_hash_type == hash_type
-        assert computed_size == file_size
-        assert computed_size == filepath.stat().st_size
+        assert hash_file(filepath) == (file_size, hash, "blake3")
+        assert hash_file(filepath, n_threads=1) == (file_size, hash, "blake3")
         filepath.unlink()
 
 
@@ -60,13 +44,10 @@ def test_hash_file_full_content(tmp_path):
     hashes = [hash_file(tmp_path / name) for name in ("a", "b")]
     # one thread gives the same hashes as the default (one per CPU)
     assert [hash_file(tmp_path / name, n_threads=1) for name in ("a", "b")] == hashes
+    assert hashes[0] != hashes[1]
+    assert [h[2] for h in hashes] == ["blake3", "blake3"]
     first_last_hashes = [
         hash_file_first_last_50MB(tmp_path / name) for name in ("a", "b")
-    ]
-    # the ETags of S3 multipart uploads with parts of 50, 50 and 20 MiB
-    assert hashes == [
-        (size, "_gTEPv_XLqeWz7hTrthMIg", "md5-3"),
-        (size, "mhzSGw7qZleZH0mk43EoFA", "md5-3"),
     ]
     # the first-last hash only covers the first and last 50 MiB
     assert first_last_hashes[0] == first_last_hashes[1]
@@ -83,16 +64,9 @@ def test_hash_file_first_last_50MB():
         "p0EbDbQEP1wS-Tw6TuBjKS",
         "sha1-fl",
     )
-    # up to one chunk it's the same md5 as before
-    assert hash_file_first_last_50MB(filepath) == hash_file(filepath)
+    # up to one chunk it's the md5 of the content
+    assert hash_file_first_last_50MB(filepath) == (3, hash_string("abc"), "md5")
     filepath.unlink()
-
-
-def test_s3_chunk_size():
-    MiB = 1024**2
-    assert s3_chunk_size(10_000 * 50 * MiB) == 50 * MiB
-    # more than 10,000 parts would be needed, round up to the next 5 MiB
-    assert s3_chunk_size(10_000 * 50 * MiB + 1) == 55 * MiB
 
 
 def test_base64():
