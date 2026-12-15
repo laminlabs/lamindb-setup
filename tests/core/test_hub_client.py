@@ -357,7 +357,9 @@ def test_request_with_auth_retries_401_when_primary_mint_fails():
 
     with (
         patch("lamindb_setup.core._hub_client.httpx_client") as httpx_client,
-        patch("lamindb_setup.core._hub_client.get_access_token", side_effect=renew),
+        patch(
+            "lamindb_setup.core._hub_client.get_access_token", side_effect=renew
+        ) as mint,
         patch("lamindb_setup.core._hub_client.save_user_settings"),
         patch("lamindb_setup.settings", settings),
     ):
@@ -365,10 +367,7 @@ def test_request_with_auth_retries_401_when_primary_mint_fails():
         result = request_with_auth("https://example.test", "get", "old-token", True)
 
     assert result is accepted
-    assert [call.kwargs["fallback_env"] for call in renew.call_args_list] == [
-        False,
-        True,
-    ]
+    assert _mint_envs(mint) == [False, True]
     assert client.get.call_args_list[1].kwargs["headers"] == {
         "Authorization": "Bearer fallback-token"
     }
