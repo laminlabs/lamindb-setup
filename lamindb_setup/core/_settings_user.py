@@ -7,6 +7,9 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from uuid import UUID
 
+# Refresh this long before the JWT `exp` so requests do not fail mid-flight.
+_ACCESS_TOKEN_REFRESH_EARLY_SECONDS = 900
+
 
 @dataclass
 class AccessToken:
@@ -22,16 +25,23 @@ class AccessToken:
         # an unreadable token has no expiration and is refreshed too
         return self.expiration is None or time.time() >= self.expiration
 
+    def within_early_refresh_window(self) -> bool:
+        """True while the token should be refreshed but the hub still accepts it."""
+        if self.expiration is None:
+            return False
+        now = time.time()
+        expires_at = self.expiration + _ACCESS_TOKEN_REFRESH_EARLY_SECONDS
+        return self.expiration <= now < expires_at
+
     @staticmethod
     def _get_expiration(access_token: str) -> float | None:
         from jwt import decode
 
-        # refresh 15 minutes early
         try:
             exp = decode(
                 access_token, options={"verify_signature": False, "verify_exp": False}
             )["exp"]
-            return exp - 900
+            return exp - _ACCESS_TOKEN_REFRESH_EARLY_SECONDS
         except Exception:
             return None
 
@@ -95,6 +105,11 @@ class UserSettings:
         return (
             _access_token := self._access_token
         ) is not None and _access_token.needs_refresh()
+
+    def access_token_within_early_refresh_window(self) -> bool:
+        return (
+            _access_token := self._access_token
+        ) is not None and _access_token.within_early_refresh_window()
 
     @property
     def id(self):

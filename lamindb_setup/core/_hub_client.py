@@ -274,20 +274,25 @@ def call_with_fallback_auth(
 
         return result
 
-    for renew_token, fallback_env in [(False, False), (True, False), (False, True)]:
+    from lamindb_setup import settings
+
+    # needs_refresh is also true for an expired or unreadable token. Those
+    # attempts mint on each connector. A token still inside the early-refresh
+    # window is used by _connect_for_attempt when minting fails.
+    if settings.user.access_token_needs_refresh():
+        attempts = [(True, False), (True, True)]
+    else:
+        attempts = [(False, False), (True, False), (False, True)]
+
+    for renew_token, fallback_env in attempts:
         client = None
         try:
-            from lamindb_setup import settings
-
-            # renew token immediately if needed
-            renew_token = renew_token or settings.user.access_token_needs_refresh()
-            client = connect_hub_with_auth(
+            client, renewed = _connect_for_attempt(
                 renew_token=renew_token, fallback_env=fallback_env
             )
-            # we update access_token here
-            # because at this point the refresh has been successfully resolved
-            if renew_token:
-                # here settings.user contains an updated access_token
+            # Persist a renewed token even if the call below fails, so the next
+            # process does not keep using the token that was just replaced.
+            if renewed:
                 save_user_settings(settings.user)
             result = callable(**kwargs, client=client)
             break
@@ -311,6 +316,41 @@ def call_with_fallback_auth(
                 client.auth.sign_out(options={"scope": "local"})
 
     return result
+
+
+def _connect_for_attempt(renew_token: bool, fallback_env: bool) -> tuple[Client, bool]:
+    """Connect, renewing first when requested.
+
+    Returns the client and whether a new access token was minted.
+    During the early-refresh window the current JWT is still valid, so a
+    non-credential minting failure connects with that token instead.
+    """
+    if not renew_token:
+        return (
+            connect_hub_with_auth(renew_token=False, fallback_env=fallback_env),
+            False,
+        )
+
+    from lamindb_setup import settings
+
+    try:
+        client = connect_hub_with_auth(renew_token=True, fallback_env=fallback_env)
+    except (ApiKeyError, NoAccessTokenError):
+        raise
+    except Exception as exception:
+        if settings.user.access_token_within_early_refresh_window() is not True:
+            raise
+        logger.warning(
+            "failed to renew the access token before it expired; "
+            f"retrying with the current token ({exception})"
+        )
+    else:
+        return client, True
+
+    return (
+        connect_hub_with_auth(renew_token=False, fallback_env=fallback_env),
+        False,
+    )
 
 
 def call_with_fallback(
@@ -375,6 +415,30 @@ def _renew_save_token(fallback_env: bool = False) -> str | None:
     return new_token
 
 
+def _mint_access_token() -> str | None:
+    """Mint on the primary connector, then the fallback connector.
+
+    A connector that returns no token is not retried. A connector that raises
+    is skipped, except for an unusable API key, which cannot succeed anywhere.
+    """
+    for fallback_env in (False, True):
+        try:
+            new_token = _renew_save_token(fallback_env=fallback_env)
+        except ApiKeyError as error:
+            raise error from None
+        except Exception as exception:
+            logger.warning(f"failed to renew token: {exception}")
+            continue
+        return new_token
+    return None
+
+
+def _headers_with_token(headers: dict, access_token: str | None) -> dict:
+    if access_token is None:
+        return dict(headers)
+    return {**headers, "Authorization": f"Bearer {access_token}"}
+
+
 def request_with_auth(
     url: str,
     method: Literal["get", "post", "put", "delete", "head", "options"],
@@ -385,27 +449,37 @@ def request_with_auth(
     headers = kwargs.pop("headers", {})
     timeout = kwargs.pop("timeout", DEFAULT_TIMEOUT)
 
+    attempted_refresh = False
     if renew_token:
         from lamindb_setup import settings
 
         if settings.user.access_token_needs_refresh():
-            for fallback_env in (False, True):
-                try:
-                    new_token = _renew_save_token(fallback_env=fallback_env)
-                except ApiKeyError as error:
-                    # refreshing with an unusable API key cannot succeed; do not retry
-                    raise error from None
-                except Exception as e:
-                    logger.warning(f"failed to renew token: {e}")
-                    continue
-                if new_token is not None:
-                    access_token = new_token
-                break
-
-    if access_token is not None:
-        headers["Authorization"] = f"Bearer {access_token}"
+            attempted_refresh = True
+            if (new_token := _mint_access_token()) is not None:
+                access_token = new_token
 
     with httpx_client() as client:
         make_request = getattr(client, method)
-        response = make_request(url, headers=headers, timeout=timeout, **kwargs)
+        response = make_request(
+            url,
+            headers=_headers_with_token(headers, access_token),
+            timeout=timeout,
+            **kwargs,
+        )
+        # A JWT can still be inside its exp and be rejected (revoked, re-signed,
+        # or corrupted). Refresh once and retry that rejection.
+        status_code = response.status_code
+        if (
+            renew_token
+            and not attempted_refresh
+            and isinstance(status_code, int)
+            and status_code == 401
+            and (new_token := _mint_access_token()) not in (None, access_token)
+        ):
+            response = make_request(
+                url,
+                headers=_headers_with_token(headers, new_token),
+                timeout=timeout,
+                **kwargs,
+            )
     return response
