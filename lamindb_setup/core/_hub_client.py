@@ -257,6 +257,43 @@ def get_access_token(
         hub.auth.sign_out(options={"scope": "local"})
 
 
+# Returned by _run_fallback_auth_attempt when another attempt should run.
+_RETRY_AUTH_ATTEMPT = object()
+
+
+def _run_fallback_auth_attempt(fn, kwargs, settings, renew_token, fallback_env):
+    client = None
+    try:
+        client, renewed = _connect_for_attempt(
+            renew_token=renew_token, fallback_env=fallback_env
+        )
+        # Persist a renewed token even if the call below fails, so the next
+        # process does not keep using the token that was just replaced.
+        if renewed:
+            save_user_settings(settings.user)
+        return fn(**kwargs, client=client)
+    except ApiKeyError as error:
+        # refreshing with an unusable API key cannot succeed; do not retry
+        raise error from None
+    except NoAccessTokenError:
+        # only re-raise after a refresh attempt; if renew_token is False,
+        # the next iteration will try to refresh the token
+        # the fallback attempt reraises this further anyway
+        if renew_token or fallback_env:
+            raise
+        return _RETRY_AUTH_ATTEMPT
+    # we use Exception here as the ways in which the client fails upon 401
+    # are not consistent and keep changing
+    # because we ultimately raise the error, it's OK I'd say
+    except Exception as exception:
+        if fallback_env:
+            raise exception
+        return _RETRY_AUTH_ATTEMPT
+    finally:
+        if client is not None:
+            client.auth.sign_out(options={"scope": "local"})
+
+
 def call_with_fallback_auth(
     callable,
     **kwargs,
@@ -276,45 +313,27 @@ def call_with_fallback_auth(
 
     from lamindb_setup import settings
 
-    # needs_refresh is also true for an expired or unreadable token. Those
-    # attempts mint on each connector. A token still inside the early-refresh
-    # window is used by _connect_for_attempt when minting fails.
+    # A token that needs refresh is minted before the primary call. An expired
+    # or unreadable token stays on that path; a token still inside the
+    # early-refresh window is used by _connect_for_attempt when minting fails.
     if settings.user.access_token_needs_refresh():
-        attempts = [(True, False), (True, True)]
+        primary_attempts = [(True, False)]
     else:
-        attempts = [(False, False), (True, False), (False, True)]
+        primary_attempts = [(False, False), (True, False)]
 
-    for renew_token, fallback_env in attempts:
-        client = None
-        try:
-            client, renewed = _connect_for_attempt(
-                renew_token=renew_token, fallback_env=fallback_env
-            )
-            # Persist a renewed token even if the call below fails, so the next
-            # process does not keep using the token that was just replaced.
-            if renewed:
-                save_user_settings(settings.user)
-            result = callable(**kwargs, client=client)
+    for renew_token, fallback_env in primary_attempts:
+        result = _run_fallback_auth_attempt(
+            callable, kwargs, settings, renew_token, fallback_env
+        )
+        if result is not _RETRY_AUTH_ATTEMPT:
             break
-        except ApiKeyError as error:
-            # refreshing with an unusable API key cannot succeed; do not retry
-            raise error from None
-        except NoAccessTokenError:
-            # only re-raise after a refresh attempt; if renew_token is False,
-            # the next iteration will try to refresh the token
-            # the last iteration reraises this further anyway
-            if renew_token:
-                raise
-        # we use Exception here as the ways in which the client fails upon 401
-        # are not consistent and keep changing
-        # because we ultimately raise the error, it's OK I'd say
-        except Exception as e:
-            if fallback_env:
-                raise e
-        finally:
-            if client is not None:
-                client.auth.sign_out(options={"scope": "local"})
-
+    else:
+        # Recheck after the primary attempts. A token minted there is already
+        # valid, and the fallback connector must use it when it cannot mint.
+        renew_on_fallback = settings.user.access_token_needs_refresh()
+        result = _run_fallback_auth_attempt(
+            callable, kwargs, settings, renew_on_fallback, True
+        )
     return result
 
 

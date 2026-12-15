@@ -457,6 +457,49 @@ def test_call_with_fallback_auth_tries_current_token_on_fallback_connector():
     ]
 
 
+def test_call_with_fallback_auth_reuses_renewed_token_on_fallback():
+    from lamindb_setup.core._settings_user import UserSettings
+
+    user = UserSettings(handle="tester", access_token=_token_expiring_in(5 * 60))
+    assert user.access_token_needs_refresh()
+    calls: list[dict] = []
+    clients: list[MagicMock] = []
+
+    def fake_connect(**kwargs):
+        calls.append(kwargs)
+        if kwargs.get("renew_token"):
+            if kwargs.get("fallback_env"):
+                raise RuntimeError("fallback mint down")
+            user.access_token = _token_expiring_in(60 * 60)
+        client = MagicMock()
+        clients.append(client)
+        return client
+
+    def run(*, client):
+        if client is clients[0]:
+            raise RuntimeError("primary call failed")
+        return "ok"
+
+    settings = MagicMock()
+    settings.user = user
+    with (
+        patch(
+            "lamindb_setup.core._hub_client.connect_hub_with_auth",
+            side_effect=fake_connect,
+        ),
+        patch("lamindb_setup.settings", settings),
+        patch("lamindb_setup.core._hub_client.save_user_settings") as save,
+    ):
+        assert call_with_fallback_auth(run) == "ok"
+
+    assert not user.access_token_needs_refresh()
+    assert calls == [
+        {"renew_token": True, "fallback_env": False},
+        {"renew_token": False, "fallback_env": True},
+    ]
+    save.assert_called_once_with(user)
+
+
 def test_call_with_fallback_auth_does_not_reuse_expired_token_when_refresh_fails():
     from lamindb_setup.core._settings_user import UserSettings
 
