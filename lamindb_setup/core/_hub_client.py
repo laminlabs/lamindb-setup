@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import warnings
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -160,22 +161,14 @@ def connect_hub_with_auth(
     renew_token: bool = False,
     access_token: str | None = None,
 ) -> Client:
+    if access_token is None and renew_token:
+        # Caller asked to mint now, including when exp is still in the future.
+        ensure_access_token(force=True, fallback_env=fallback_env)
     hub = connect_hub(fallback_env=fallback_env)
     if access_token is None:
         from lamindb_setup import settings
 
-        user_settings = settings.user
-
-        if renew_token:
-            new_token = get_access_token(
-                user_settings.email,
-                user_settings.password,
-                user_settings.api_key,
-                fallback_env=fallback_env,
-            )
-            if new_token is not None:
-                user_settings.access_token = new_token
-        access_token = user_settings.access_token
+        access_token = settings.user.access_token
     if access_token is None:
         raise NoAccessTokenError(
             "No lamindb access token available. Please login: `lamin login`"
@@ -257,38 +250,92 @@ def get_access_token(
         hub.auth.sign_out(options={"scope": "local"})
 
 
-# Returned by _run_fallback_auth_attempt when another attempt should run.
-_RETRY_AUTH_ATTEMPT = object()
+# One mint at a time. Waiters reuse a token another thread just stored.
+_access_token_lock = threading.Lock()
 
 
-def _run_fallback_auth_attempt(fn, kwargs, settings, renew_token, fallback_env):
+def ensure_access_token(
+    *, force: bool = False, fallback_env: bool | None = None
+) -> str:
+    """Return a usable access token, minting one when required.
+
+    Mint before ``exp`` and when ``force`` is set. ``force`` covers a token the
+    server rejected or invalidated while ``exp`` is still in the future. After
+    every requested mint fails, a token the server would still accept by
+    ``exp`` is returned unchanged unless ``force`` is set.
+
+    ``fallback_env`` selects one connector. ``None`` tries the primary
+    connector, then the fallback connector.
+    """
+    from lamindb_setup import settings
+
+    user = settings.user
+    observed = user.access_token
+    if not force and observed is not None and not user.access_token_needs_refresh():
+        return observed
+
+    connectors = (fallback_env,) if fallback_env is not None else (False, True)
+    with _access_token_lock:
+        user = settings.user
+        current = user.access_token
+        if not force and current is not None and not user.access_token_needs_refresh():
+            return current
+        # Another caller already replaced the token this call was forced to renew.
+        if (
+            force
+            and current is not None
+            and current != observed
+            and not user.access_token_needs_refresh()
+        ):
+            return current
+
+        last_error: Exception | None = None
+        for env in connectors:
+            try:
+                new_token = get_access_token(
+                    user.email,
+                    user.password,
+                    user.api_key,
+                    fallback_env=env,
+                )
+            except ApiKeyError as error:
+                # refreshing with an unusable API key cannot succeed; do not retry
+                raise error from None
+            except Exception as exception:
+                logger.warning(f"failed to renew token: {exception}")
+                last_error = exception
+                continue
+            if new_token is None:
+                # no credentials stored; the other connector cannot mint either
+                break
+            user.access_token = new_token
+            save_user_settings(user)
+            return new_token
+
+        if (
+            not force
+            and user.access_token is not None
+            and user.access_token_still_valid() is True
+        ):
+            logger.warning(
+                "failed to renew the access token before it expired; "
+                "using the current token"
+            )
+            return user.access_token
+        if last_error is not None:
+            raise last_error
+        raise NoAccessTokenError(
+            "No lamindb access token available. Please login: `lamin login`"
+        )
+
+
+def _call_with_token(fn, kwargs, *, fallback_env: bool, access_token: str | None):
     client = None
     try:
-        client, renewed = _connect_for_attempt(
-            renew_token=renew_token, fallback_env=fallback_env
+        client = connect_hub_with_auth(
+            fallback_env=fallback_env, access_token=access_token
         )
-        # Persist a renewed token even if the call below fails, so the next
-        # process does not keep using the token that was just replaced.
-        if renewed:
-            save_user_settings(settings.user)
         return fn(**kwargs, client=client)
-    except ApiKeyError as error:
-        # refreshing with an unusable API key cannot succeed; do not retry
-        raise error from None
-    except NoAccessTokenError:
-        # only re-raise after a refresh attempt; if renew_token is False,
-        # the next iteration will try to refresh the token
-        # the fallback attempt reraises this further anyway
-        if renew_token or fallback_env:
-            raise
-        return _RETRY_AUTH_ATTEMPT
-    # we use Exception here as the ways in which the client fails upon 401
-    # are not consistent and keep changing
-    # because we ultimately raise the error, it's OK I'd say
-    except Exception as exception:
-        if fallback_env:
-            raise exception
-        return _RETRY_AUTH_ATTEMPT
     finally:
         if client is not None:
             client.auth.sign_out(options={"scope": "local"})
@@ -299,77 +346,52 @@ def call_with_fallback_auth(
     **kwargs,
 ):
     access_token = kwargs.pop("access_token", None)
-
     if access_token is not None:
-        client = None
-        try:
-            client = connect_hub_with_auth(access_token=access_token)
-            result = callable(**kwargs, client=client)
-        finally:
-            if client is not None:
-                client.auth.sign_out(options={"scope": "local"})
-
-        return result
-
-    from lamindb_setup import settings
-
-    # A token that needs refresh is minted before the primary call. An expired
-    # or unreadable token stays on that path; a token still inside the
-    # early-refresh window is used by _connect_for_attempt when minting fails.
-    if settings.user.access_token_needs_refresh():
-        primary_attempts = [(True, False)]
-    else:
-        primary_attempts = [(False, False), (True, False)]
-
-    for renew_token, fallback_env in primary_attempts:
-        result = _run_fallback_auth_attempt(
-            callable, kwargs, settings, renew_token, fallback_env
-        )
-        if result is not _RETRY_AUTH_ATTEMPT:
-            break
-    else:
-        # Recheck after the primary attempts. A token minted there is already
-        # valid, and the fallback connector must use it when it cannot mint.
-        renew_on_fallback = settings.user.access_token_needs_refresh()
-        result = _run_fallback_auth_attempt(
-            callable, kwargs, settings, renew_on_fallback, True
-        )
-    return result
-
-
-def _connect_for_attempt(renew_token: bool, fallback_env: bool) -> tuple[Client, bool]:
-    """Connect, renewing first when requested.
-
-    Returns the client and whether a new access token was minted.
-    During the early-refresh window the current JWT is still valid, so a
-    non-credential minting failure connects with that token instead.
-    """
-    if not renew_token:
-        return (
-            connect_hub_with_auth(renew_token=False, fallback_env=fallback_env),
-            False,
+        return _call_with_token(
+            callable, kwargs, fallback_env=False, access_token=access_token
         )
 
     from lamindb_setup import settings
+
+    # Proactive mint when exp says so. A token that is still inside its real
+    # exp is kept when that mint fails. An expired token tries the fallback
+    # connector before the call is attempted.
+    attempted_refresh = False
+    try:
+        if settings.user.access_token_needs_refresh():
+            attempted_refresh = True
+            ensure_access_token(force=False, fallback_env=False)
+    except ApiKeyError as error:
+        raise error from None
+    except Exception:
+        ensure_access_token(force=False, fallback_env=True)
+        return _call_with_token(callable, kwargs, fallback_env=True, access_token=None)
 
     try:
-        client = connect_hub_with_auth(renew_token=True, fallback_env=fallback_env)
-    except (ApiKeyError, NoAccessTokenError):
+        return _call_with_token(callable, kwargs, fallback_env=False, access_token=None)
+    except ApiKeyError as error:
+        raise error from None
+    except NoAccessTokenError:
         raise
-    except Exception as exception:
-        if settings.user.access_token_within_early_refresh_window() is not True:
-            raise
-        logger.warning(
-            "failed to renew the access token before it expired; "
-            f"retrying with the current token ({exception})"
-        )
-    else:
-        return client, True
-
-    return (
-        connect_hub_with_auth(renew_token=False, fallback_env=fallback_env),
-        False,
-    )
+    except Exception:
+        # Hub auth errors are not a stable exception type, and the server can
+        # invalidate a token before exp. Refresh once, then retry. A mint that
+        # already happened for this call is reused on the fallback connector.
+        if not attempted_refresh:
+            try:
+                ensure_access_token(force=True, fallback_env=False)
+                return _call_with_token(
+                    callable, kwargs, fallback_env=False, access_token=None
+                )
+            except ApiKeyError as error:
+                raise error from None
+            except NoAccessTokenError:
+                raise
+            except Exception:
+                pass
+        if settings.user.access_token_needs_refresh():
+            ensure_access_token(force=False, fallback_env=True)
+        return _call_with_token(callable, kwargs, fallback_env=True, access_token=None)
 
 
 def call_with_fallback(
@@ -418,40 +440,6 @@ def httpx_client():
             client.close()
 
 
-def _renew_save_token(fallback_env: bool = False) -> str | None:
-    from lamindb_setup import settings
-
-    new_token = get_access_token(
-        settings.user.email,
-        settings.user.password,
-        settings.user.api_key,
-        fallback_env=fallback_env,
-    )
-    if new_token is not None:
-        settings.user.access_token = new_token
-        save_user_settings(settings.user)
-
-    return new_token
-
-
-def _mint_access_token() -> str | None:
-    """Mint on the primary connector, then the fallback connector.
-
-    A connector that returns no token is not retried. A connector that raises
-    is skipped, except for an unusable API key, which cannot succeed anywhere.
-    """
-    for fallback_env in (False, True):
-        try:
-            new_token = _renew_save_token(fallback_env=fallback_env)
-        except ApiKeyError as error:
-            raise error from None
-        except Exception as exception:
-            logger.warning(f"failed to renew token: {exception}")
-            continue
-        return new_token
-    return None
-
-
 def _headers_with_token(headers: dict, access_token: str | None) -> dict:
     if access_token is None:
         return dict(headers)
@@ -467,38 +455,48 @@ def request_with_auth(
 ):
     headers = kwargs.pop("headers", {})
     timeout = kwargs.pop("timeout", DEFAULT_TIMEOUT)
-
-    attempted_refresh = False
+    tried_refresh = False
     if renew_token:
         from lamindb_setup import settings
 
         if settings.user.access_token_needs_refresh():
-            attempted_refresh = True
-            if (new_token := _mint_access_token()) is not None:
-                access_token = new_token
+            tried_refresh = True
+            try:
+                access_token = ensure_access_token(force=False)
+            except ApiKeyError as error:
+                raise error from None
+            except Exception:
+                # Minting failed. The request still goes out with the token we have.
+                pass
 
     with httpx_client() as client:
         make_request = getattr(client, method)
-        response = make_request(
-            url,
-            headers=_headers_with_token(headers, access_token),
-            timeout=timeout,
-            **kwargs,
-        )
-        # A JWT can still be inside its exp and be rejected (revoked, re-signed,
-        # or corrupted). Refresh once and retry that rejection.
-        status_code = response.status_code
-        if (
-            renew_token
-            and not attempted_refresh
-            and isinstance(status_code, int)
-            and status_code == 401
-            and (new_token := _mint_access_token()) not in (None, access_token)
-        ):
-            response = make_request(
+
+        def send(token: str | None):
+            return make_request(
                 url,
-                headers=_headers_with_token(headers, new_token),
+                headers=_headers_with_token(headers, token),
                 timeout=timeout,
                 **kwargs,
             )
+
+        response = send(access_token)
+        # 401 is how this HTTP API reports a rejected token, including one the
+        # server invalidated before exp. Refresh once and retry. A proactive
+        # mint above already had its chance.
+        status_code = response.status_code
+        if (
+            renew_token
+            and not tried_refresh
+            and isinstance(status_code, int)
+            and status_code == 401
+        ):
+            try:
+                new_token = ensure_access_token(force=True)
+            except ApiKeyError as error:
+                raise error from None
+            except Exception:
+                return response
+            if new_token not in (None, access_token):
+                response = send(new_token)
     return response

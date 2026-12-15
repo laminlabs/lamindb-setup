@@ -23,25 +23,26 @@ class AccessToken:
 
     def needs_refresh(self) -> bool:
         # an unreadable token has no expiration and is refreshed too
-        return self.expiration is None or time.time() >= self.expiration
+        if self.expiration is None:
+            return True
+        return time.time() >= self.expiration - _ACCESS_TOKEN_REFRESH_EARLY_SECONDS
+
+    def still_valid(self) -> bool:
+        """True while `exp` is still in the future."""
+        return self.expiration is not None and time.time() < self.expiration
 
     def within_early_refresh_window(self) -> bool:
         """True while the token should be refreshed but the hub still accepts it."""
-        if self.expiration is None:
-            return False
-        now = time.time()
-        expires_at = self.expiration + _ACCESS_TOKEN_REFRESH_EARLY_SECONDS
-        return self.expiration <= now < expires_at
+        return self.needs_refresh() and self.still_valid()
 
     @staticmethod
     def _get_expiration(access_token: str) -> float | None:
         from jwt import decode
 
         try:
-            exp = decode(
+            return decode(
                 access_token, options={"verify_signature": False, "verify_exp": False}
             )["exp"]
-            return exp - _ACCESS_TOKEN_REFRESH_EARLY_SECONDS
         except Exception:
             return None
 
@@ -102,9 +103,16 @@ class UserSettings:
         self._access_token = token
 
     def access_token_needs_refresh(self) -> bool:
+        if self._access_token is None:
+            return self.api_key is not None or (
+                self.email is not None and self.password is not None
+            )
+        return self._access_token.needs_refresh()
+
+    def access_token_still_valid(self) -> bool:
         return (
             _access_token := self._access_token
-        ) is not None and _access_token.needs_refresh()
+        ) is not None and _access_token.still_valid()
 
     def access_token_within_early_refresh_window(self) -> bool:
         return (
