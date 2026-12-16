@@ -15,6 +15,20 @@ if TYPE_CHECKING:
 # Re-entry flag for the autocommit token transaction. Nested executes join it.
 _LAMIN_TOKEN_TX = "_lamin_in_token_tx"
 
+# One protocol message keeps the pooler's backend through the final BEGIN.
+# COMMIT ends only the empty setup transaction so the new defaults take effect.
+_BEGIN_WITH_SESSION_DEFAULTS = """
+SET SESSION CHARACTERISTICS AS TRANSACTION READ WRITE;
+SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL READ COMMITTED;
+RESET statement_timeout;
+RESET lock_timeout;
+RESET idle_in_transaction_session_timeout;
+RESET search_path;
+RESET ROLE;
+COMMIT;
+BEGIN;
+"""
+
 
 class _TokenAtomicBlock:
     """Stack marker so on_commit queues while an autocommit statement runs.
@@ -145,7 +159,7 @@ def _begin(connection, raw) -> None:
     # Raw cursor: Django's cursor would re-enter the token wrapper.
     with connection.wrap_database_errors:
         with raw.cursor() as cur:
-            cur.execute("BEGIN")
+            cur.execute(_BEGIN_WITH_SESSION_DEFAULTS)
 
 
 def _execute_set_token(connection, token_value: str) -> None:
@@ -228,8 +242,8 @@ def _run_autocommit_with_token(connection, token_value: str, operation):
     setattr(connection, _LAMIN_TOKEN_TX, True)
     hooks = []
     try:
-        _begin(connection, raw)
         try:
+            _begin(connection, raw)
             _execute_set_token(connection, token_value)
             result = operation()
         except BaseException:
@@ -357,8 +371,13 @@ class DBTokenManager:
                 connection_name = "default" if atomic.using is None else atomic.using
                 # Refresh before entering so the hub request does not sit inside the block.
                 token_value = None
+                owns_transaction = False
                 if connection_name in self.tokens:
                     token_value = self.tokens[connection_name].token
+                    connection = get_connection(connection_name)
+                    owns_transaction = (
+                        not connection.in_atomic_block and connection.get_autocommit()
+                    )
                 self.original_atomic_enter(atomic)
                 if token_value is None:
                     return
@@ -367,7 +386,10 @@ class DBTokenManager:
                 if len(connection.atomic_blocks) != 1:
                     return
                 try:
-                    # Outermost block already opened the transaction.
+                    # PostgreSQL's Atomic entry disables autocommit; the first SQL
+                    # starts the transaction. Never commit a caller-owned block.
+                    if owns_transaction:
+                        _begin(connection, connection.connection)
                     _execute_set_token(connection, token_value)
                 except BaseException:
                     # __exit__ does not run when __enter__ raises.

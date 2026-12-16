@@ -1,5 +1,7 @@
 import os
 import time
+from contextlib import nullcontext
+from itertools import product
 
 import jwt
 import lamindb_setup as ln_setup
@@ -33,6 +35,35 @@ storage_record = isettings.storage.record
 isettings.storage._record = None
 with transaction.atomic():
     assert isettings.storage.record.id == storage_record.id
+
+# Exercise both transaction entry points after inheriting another session's defaults.
+inherited_settings = (
+    "SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY",
+    "SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL SERIALIZABLE",
+    "SET statement_timeout = '5min'",
+    "SET lock_timeout = '5min'",
+    "SET idle_in_transaction_session_timeout = '5min'",
+    "SET search_path = pg_catalog",
+)
+for use_atomic, inherited_sql in product(
+    (False, True), (*inherited_settings, ";".join(inherited_settings))
+):
+    with connection.connection.cursor() as cur:
+        cur.execute(inherited_sql)
+    with transaction.atomic() if use_atomic else nullcontext():
+        with connection.cursor() as cur:
+            cur.execute("""
+                SELECT current_setting('transaction_read_only'),
+                       current_setting('transaction_isolation')
+            """)
+            assert cur.fetchone() == ("off", "read committed")
+            cur.execute("""
+                SELECT name FROM pg_settings
+                WHERE name IN ('statement_timeout', 'lock_timeout',
+                               'idle_in_transaction_session_timeout', 'search_path')
+                  AND setting <> reset_val
+            """)
+            assert cur.fetchall() == []
 
 # check directly
 assert db_token_manager.tokens
