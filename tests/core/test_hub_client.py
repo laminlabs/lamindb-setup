@@ -576,6 +576,81 @@ def test_call_with_fallback_auth_refreshes_when_current_token_is_rejected():
     assert connects == [False, False]
 
 
+def test_call_with_fallback_auth_uses_jwt_on_fallback_when_nothing_to_mint():
+    from lamindb_setup.core._settings_user import UserSettings
+
+    user = UserSettings(handle="tester", access_token=_token_expiring_in(60 * 60))
+    assert user.api_key is None
+    assert user.password is None
+    assert not user.access_token_needs_refresh()
+    connects: list[bool] = []
+    clients: list[MagicMock] = []
+
+    def fake_connect(**kwargs):
+        connects.append(kwargs["fallback_env"])
+        client = MagicMock()
+        clients.append(client)
+        return client
+
+    def run(*, client):
+        if client is clients[0]:
+            raise PermissionError("no matching row")
+        return "updated"
+
+    settings = MagicMock()
+    settings.user = user
+    with (
+        patch(
+            "lamindb_setup.core._hub_client.connect_hub_with_auth",
+            side_effect=fake_connect,
+        ),
+        patch(
+            "lamindb_setup.core._hub_client.get_access_token", return_value=None
+        ) as mint,
+        patch("lamindb_setup.settings", settings),
+    ):
+        assert call_with_fallback_auth(run) == "updated"
+
+    assert _mint_envs(mint) == [False]
+    assert connects == [False, True]
+
+
+def test_call_with_fallback_auth_propagates_fallback_error_when_nothing_to_mint():
+    from lamindb_setup.core._settings_user import UserSettings
+
+    user = UserSettings(handle="tester", access_token=_token_expiring_in(60 * 60))
+    connects: list[bool] = []
+    clients: list[MagicMock] = []
+    fallback_error = PermissionError("fallback rejected")
+
+    def fake_connect(**kwargs):
+        connects.append(kwargs["fallback_env"])
+        client = MagicMock()
+        clients.append(client)
+        return client
+
+    def run(*, client):
+        if client is clients[0]:
+            raise PermissionError("no matching row")
+        raise fallback_error
+
+    settings = MagicMock()
+    settings.user = user
+    with (
+        patch(
+            "lamindb_setup.core._hub_client.connect_hub_with_auth",
+            side_effect=fake_connect,
+        ),
+        patch("lamindb_setup.core._hub_client.get_access_token", return_value=None),
+        patch("lamindb_setup.settings", settings),
+        pytest.raises(PermissionError) as exc_info,
+    ):
+        call_with_fallback_auth(run)
+
+    assert exc_info.value is fallback_error
+    assert connects == [False, True]
+
+
 def test_call_with_fallback_auth_does_not_reuse_expired_token_when_refresh_fails():
     from lamindb_setup.core._settings_user import UserSettings
 

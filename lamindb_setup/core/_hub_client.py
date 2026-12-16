@@ -375,8 +375,10 @@ def call_with_fallback_auth(
         raise
     except Exception:
         # Hub auth errors are not a stable exception type, and the server can
-        # invalidate a token before exp. Refresh once, then retry. A mint that
-        # already happened for this call is reused on the fallback connector.
+        # invalidate a token before exp. Mint once and retry the primary
+        # connector. A mint that already happened for this call is reused on
+        # the fallback connector. A JWT-only user cannot mint; that token is
+        # still inside exp, so the fallback connector uses it.
         if not attempted_refresh:
             try:
                 ensure_access_token(force=True, fallback_env=False)
@@ -386,7 +388,8 @@ def call_with_fallback_auth(
             except ApiKeyError as error:
                 raise error from None
             except NoAccessTokenError:
-                raise
+                if settings.user.access_token is None:
+                    raise
             except Exception:
                 pass
         if settings.user.access_token_needs_refresh():
