@@ -7,6 +7,7 @@ from uuid import UUID
 
 import lamindb_setup as ln_setup
 import pytest
+from lamincentral.client import connect_central
 from lamindb_setup.core._hub_client import (
     Environment,
     connect_hub,
@@ -199,11 +200,12 @@ def test_connect_instance_hub(create_myinstance, create_testadmin1_session):
     assert instance["db"] == expected_dsn
 
     # test anon access to public instance
-    update_instance(
-        instance_id=create_myinstance["id"],
-        instance_fields={"public": True},
-        client=admin_client,
-    )
+    with connect_central(service_role=True) as service_client:
+        update_instance(
+            instance_id=create_myinstance["id"],
+            instance_fields={"public": True},
+            client=service_client,
+        )
     # make the default storage public, needed for anon access
     admin_client.table("storage").update({"public": True}).eq(
         "id", storage["id"]
@@ -308,11 +310,12 @@ def test_select_storage_or_parent(create_myinstance, create_testadmin1_session):
     result = select_storage_or_parent(root)
     assert result["root"] == root
     # make the instance public, needed to make the storage public
-    update_instance(
-        instance_id=instance_id,
-        instance_fields={"public": True},
-        client=admin_client,
-    )
+    with connect_central(service_role=True) as service_client:
+        update_instance(
+            instance_id=instance_id,
+            instance_fields={"public": True},
+            client=service_client,
+        )
     # make the storage public, needed for anon access
     admin_client.table("storage").update({"public": True}).eq("root", root).execute()
     # check with a child path and anonymous user
