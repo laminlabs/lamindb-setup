@@ -33,6 +33,7 @@ from lamindb_setup.core._hub_crud import (
 from lamindb_setup.core._hub_utils import LaminDsn
 from lamindb_setup.core._settings_storage import init_storage as init_storage_base
 from lamindb_setup.core._settings_store import instance_settings_file
+from laminhub_rest.core._superadmin_client import get_superadmin_client
 from laminhub_rest.core.instance_collaborator import InstanceCollaboratorHandler
 from laminhub_rest.core.organization import OrganizationMemberHandler
 from supabase_auth.errors import AuthApiError
@@ -202,7 +203,7 @@ def test_connect_instance_hub(create_myinstance, create_testadmin1_session):
     update_instance(
         instance_id=create_myinstance["id"],
         instance_fields={"public": True},
-        client=admin_client,
+        client=get_superadmin_client(),
     )
     # make the default storage public, needed for anon access
     admin_client.table("storage").update({"public": True}).eq(
@@ -311,7 +312,7 @@ def test_select_storage_or_parent(create_myinstance, create_testadmin1_session):
     update_instance(
         instance_id=instance_id,
         instance_fields={"public": True},
-        client=admin_client,
+        client=get_superadmin_client(),
     )
     # make the storage public, needed for anon access
     admin_client.table("storage").update({"public": True}).eq("root", root).execute()
