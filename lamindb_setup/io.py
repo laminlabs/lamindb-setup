@@ -84,7 +84,7 @@ def _export_full_table(
             # set_token, and the transaction stays open until COPY finishes.
             with transaction.atomic():
                 with connection.cursor() as cursor:
-                    cursor.execute("SET statement_timeout = 0")
+                    cursor.execute("SET LOCAL statement_timeout = 0")
                     with cursor.copy(
                         f'COPY "{table_name}" TO STDOUT WITH (FORMAT CSV, HEADER TRUE)'
                     ) as copy:
