@@ -151,7 +151,6 @@ def connectivity(session: nox.Session):
 def docs(session: nox.Session):
     import lamindb_setup as ln_setup
 
-    login_testuser1(session)
     ln_setup.init(storage="./docsbuild")
     # lndocs strips numeric prefixes only from ipynb files.
     convert_executable_md_files()
