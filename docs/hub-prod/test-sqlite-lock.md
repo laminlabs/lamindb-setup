@@ -41,7 +41,7 @@ assert (
     is ln_setup.settings.instance._cloud_sqlite_locker
 )
 
-ln_setup.close()
+ln_setup.disconnect()
 ```
 
 ```python
@@ -64,7 +64,7 @@ locker.unlock()
 
 ```python
 # ln_setup.connect("test-load-lock")
-# ln_setup.close()
+# ln_setup.disconnect()
 ```
 
 ```python
@@ -105,7 +105,7 @@ locker.unlock()
 ```
 
 ```python
-# ln_setup.close()
+# ln_setup.disconnect()
 ```
 
 ```python

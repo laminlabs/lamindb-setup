@@ -9,27 +9,24 @@ from supabase_functions.errors import FunctionsHttpError
 
 
 @pytest.mark.parametrize(
-    ("hub_message", "error_type", "log_message"),
+    ("hub_message", "error_type"),
     [
-        ("API key has expired.", ApiKeyExpired, "Your API key is expired."),
-        ("API key not found.", ApiKeyNotFound, "Your API key was not found."),
+        ("API key has expired.", ApiKeyExpired),
+        ("API key not found.", ApiKeyNotFound),
     ],
 )
-def test_login_api_key_error(hub_message, error_type, log_message):
+def test_login_api_key_error(hub_message, error_type):
     with (
         patch(
             "lamindb_setup.core._hub_core.call_with_fallback",
             side_effect=FunctionsHttpError(hub_message),
         ),
         patch("lamindb_setup.core._hub_core.logger.error") as error,
-        pytest.raises(error_type) as exc_info,
+        pytest.raises(error_type, match=error_type.default_message) as exc_info,
     ):
         ln_setup.login(api_key="bad-key")
     assert exc_info.value.__cause__ is None
-    assert error.call_args_list == [
-        call("Could not login."),
-        call(log_message),
-    ]
+    error.assert_not_called()
 
 
 def test_login_invalid_api_key():

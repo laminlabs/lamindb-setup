@@ -1033,6 +1033,7 @@ def access_db(
             renew_token = True
     else:
         renew_token = False
+
     # local is used in tests
     url = f"/instances/{instance_id}/db_token"
     if os.getenv("LAMIN_ENV") != "local":
@@ -1042,7 +1043,7 @@ def access_db(
             )
         url = instance_api_url + url
 
-    response = request_with_auth(url, "get", access_token, renew_token)  # type: ignore
+    response = request_with_auth(url, "get", access_token, renew_token)
     status_code = response.status_code
     if not (200 <= status_code < 300):
         raise PermissionError(
@@ -1161,10 +1162,11 @@ def sign_in_hub_api_key(
     try:
         result = call_with_fallback(_sign_in_hub_api_key, api_key=api_key)
     except FunctionsHttpError as exception:
-        logger.error("Could not login.")
+        # Callers surface ApiKeyError themselves. Logging it here prints the
+        # same message again, e.g. under the CLI error box.
         if api_key_error := _api_key_error_from_hub(exception):
-            logger.error(str(api_key_error))
             return api_key_error
+        logger.error("Could not login.")
         logger.error("Probably your API key is wrong.")
         return exception
     except Exception as exception:

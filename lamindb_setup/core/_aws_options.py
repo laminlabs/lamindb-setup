@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from typing import TYPE_CHECKING, Any
 
 from dotenv import dotenv_values
@@ -35,6 +36,69 @@ def _keep_trailing_slash(path_str: str) -> str:
 
 # set anon=True for these buckets if credentials fail for a public bucket to be expanded
 PUBLIC_BUCKETS: tuple[str, ...] = ("cellxgene-data-public", "bionty-assets")
+
+_warned_untrusted_endpoints: set[str] = set()
+
+# S3 itself, not all of amazonaws.com: EC2, API Gateway or ELB hosts there are
+# run by AWS customers, e.g. s3.eu-central-1.amazonaws.com,
+# bucket.s3-us-west-2.amazonaws.com, s3.dualstack.us-east-1.amazonaws.com
+_AWS_S3_HOST = re.compile(
+    r"([a-z0-9.-]+\.)?s3([.-](fips|dualstack|accelerate|accesspoint"
+    r"|[a-z]{2}(-gov)?-[a-z]+-\d))*\.amazonaws\.com(\.cn)?"
+)
+
+
+def endpoint_is_trusted(endpoint_url: str) -> bool:
+    """Whether the user's own AWS credentials may be sent to this S3 endpoint.
+
+    A storage root such as `s3://bucket?endpoint_url=...` can come from an instance,
+    so only AWS S3, Cloudflare R2, the local machine and the hosts listed in
+    `LAMIN_S3_TRUSTED_ENDPOINTS` (comma-separated) receive them.
+    """
+    from urllib.parse import urlsplit
+
+    host = (urlsplit(endpoint_url).hostname or "").lower()
+    trusted = {"localhost", "127.0.0.1", "::1", "r2.cloudflarestorage.com"}
+    for entry in os.getenv("LAMIN_S3_TRUSTED_ENDPOINTS", "").split(","):
+        if entry := entry.strip().lower():
+            url = entry if "://" in entry else f"//{entry}"
+            trusted.add(urlsplit(url).hostname or entry)
+    return (
+        host in trusted
+        or host.endswith(".r2.cloudflarestorage.com")
+        or _AWS_S3_HOST.fullmatch(host) is not None
+    )
+
+
+def _warn_untrusted_endpoint(endpoint_url: str) -> None:
+    if endpoint_url in _warned_untrusted_endpoints:
+        return
+    _warned_untrusted_endpoints.add(endpoint_url)
+    logger.warning(
+        f"accessing {endpoint_url} anonymously, add its host to"
+        " LAMIN_S3_TRUSTED_ENDPOINTS to use your AWS credentials there"
+    )
+
+
+def anonymize_untrusted_endpoint(path: UPath) -> UPath:
+    """Use anonymous access for an untrusted endpoint with no explicit credentials.
+
+    A session, or a key and secret, already on the path are kept. Trusted
+    endpoints are unchanged.
+    """
+    from upath import UPath
+
+    storage_options = path.storage_options
+    endpoint_url = storage_options.get("endpoint_url") or None
+    if (
+        not endpoint_url
+        or "session" in storage_options
+        or ("key" in storage_options and "secret" in storage_options)
+        or endpoint_is_trusted(endpoint_url)
+    ):
+        return path
+    _warn_untrusted_endpoint(endpoint_url)
+    return UPath(path, anon=True)
 
 
 def _load_s3_anon_from_system_env() -> bool:
@@ -251,7 +315,10 @@ class AWSOptionsManager:
                 # this option is needed for correct uploads to R2
                 # TODO: maybe set max_pool_connections=64 here also
                 path = UPath(path, fixed_upload_size=True)
-            return path
+            # options can come from the root's query, so only an explicit session
+            # or key and secret (which never are the user's ambient credentials)
+            # are kept
+            return anonymize_untrusted_endpoint(path)
 
         path_str = _keep_trailing_slash(path.as_posix())
 

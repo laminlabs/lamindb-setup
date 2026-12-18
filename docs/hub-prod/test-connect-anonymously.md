@@ -23,7 +23,7 @@ assert ln_setup.settings.storage._root is None
 ```
 
 ```python
-ln_setup.close()
+ln_setup.disconnect()
 ```
 
 ```python

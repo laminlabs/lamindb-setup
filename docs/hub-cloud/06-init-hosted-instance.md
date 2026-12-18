@@ -101,5 +101,5 @@ assert response[0]["is_default"]
 ```
 
 ```python
-ln_setup.close()
+ln_setup.disconnect()
 ```

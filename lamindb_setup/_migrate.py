@@ -70,10 +70,11 @@ def check_whether_migrations_in_sync(db_version_str: str):
         # logger.important("consider migrating your database: lamin migrate deploy")
 
 
+# keep this docstring in sync with lamindb_cli._migration
 class migrate:
-    """Manage database migrations.
+    """Manage migrations of the SQL database.
 
-    Unless you maintain your own schema modules with your own Django models, you won't need this.
+    You only need to migrate your SQL database if you maintain your own Django models.
 
     Examples:
 
