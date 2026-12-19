@@ -29,11 +29,23 @@ from lamindb_setup.core._settings_storage import base62, mark_storage_root_file
 from lamindb_setup.core._settings_storage import init_storage as init_storage_base
 from lamindb_setup.core._settings_user import UserSettings
 from lamindb_setup.core.upath import UPath
+from laminhub_rest.core.infra import resource_db_server
 from laminhub_rest.dev._seed import LocalSeed
 from laminhub_rest.test.instance import create_instance
 from supabase_auth.errors import AuthApiError
 
 supabase_resources = _SupabaseLocalResources()
+
+# Local Supabase uses this public default. Hub-local tests should not need
+# Secrets Manager to resolve supabase-local.
+_LOCAL_SUPABASE_DB_URL = "postgresql://postgres:postgres@localhost:54322/postgres"
+
+
+def _get_local_db_server_url(db_server_name: str) -> str:
+    if db_server_name == "supabase-local":
+        return _LOCAL_SUPABASE_DB_URL
+    msg = f"DB server {db_server_name} is not configured for hub-local tests."
+    raise RuntimeError(msg)
 
 
 def pytest_configure():
@@ -41,6 +53,7 @@ def pytest_configure():
     logger.set_verbosity(5)
 
     os.environ["LAMIN_ENV"] = "local"
+    resource_db_server.get_db_server_url = _get_local_db_server_url
     os.environ["LAMIN_CLOUD_VERSION"] = "0.1"
     os.environ["LAMINDB_MODULES"] = ""
     os.environ["LAMIN_TEST_INSTANCE_PUBLIC"] = "false"
