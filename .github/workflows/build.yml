@@ -143,9 +143,9 @@ jobs:
     steps:
       - uses: aws-actions/configure-aws-credentials@v4
         with:
-          aws-access-key-id: ${{ secrets.OPEN_SOURCE_CI_AWS_DEV_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.OPEN_SOURCE_CI_AWS_DEV_SECRET_ACCESS_KEY }}
-          aws-region: eu-central-1
+          aws-access-key-id: ${{ secrets.AWS_DEV_SERVICE_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_DEV_SERVICE_SECRET_ACCESS_KEY }}
+          aws-region: us-east-1
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
         with:
@@ -156,8 +156,8 @@ jobs:
       - name: Set env file for local test of edge functions
         run: |
           touch .env.local
-          echo "AWS_ACCESS_KEY_ID_LAMIN_MANAGER=${{ secrets.AWS_ACCESS_KEY_ID_LAMIN_MANAGER_TEST }}" >> .env.local
-          echo "AWS_SECRET_ACCESS_KEY_LAMIN_MANAGER=${{ secrets.AWS_SECRET_ACCESS_KEY_LAMIN_MANAGER_TEST }}" >> .env.local
+          echo "AWS_ACCESS_KEY_ID_LAMIN_MANAGER=${{ secrets.AWS_DEV_SERVICE_ACCESS_KEY_ID }}" >> .env.local
+          echo "AWS_SECRET_ACCESS_KEY_LAMIN_MANAGER=${{ secrets.AWS_DEV_SERVICE_SECRET_ACCESS_KEY }}" >> .env.local
         working-directory: laminhub/backend/services/central/supabase
       - uses: actions/setup-python@v6
         with:
