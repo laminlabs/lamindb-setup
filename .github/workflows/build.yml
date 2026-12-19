@@ -21,11 +21,19 @@ jobs:
           cache: "pip"
       - uses: aws-actions/configure-aws-credentials@v4
         with:
-          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-access-key-id: ${{ secrets.OPEN_SOURCE_CI_AWS_DEV_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.OPEN_SOURCE_CI_AWS_DEV_SECRET_ACCESS_KEY }}
           aws-region: eu-central-1
       - run: pip install "laminci@git+https://x-access-token:${{ secrets.LAMIN_BUILD_DOCS }}@github.com/laminlabs/laminci"
       - run: nox -s "install(group='hub-prod')"
+      - name: login testuser1
+        env:
+          LAMIN_API_KEY: ${{ secrets.LAMIN_API_KEY_TESTUSER1 }}
+        run: lamin login
+      - name: login testuser2
+        env:
+          LAMIN_API_KEY: ${{ secrets.LAMIN_API_KEY_TESTUSER2 }}
+        run: lamin login
       - run: nox -s "build(lamin_env='prod', group='hub-prod')"
       - uses: actions/upload-artifact@v4
         with:
@@ -48,8 +56,8 @@ jobs:
     steps:
       - uses: aws-actions/configure-aws-credentials@v4
         with:
-          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-access-key-id: ${{ secrets.OPEN_SOURCE_CI_AWS_DEV_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.OPEN_SOURCE_CI_AWS_DEV_SECRET_ACCESS_KEY }}
           aws-region: eu-central-1
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v6
@@ -83,6 +91,16 @@ jobs:
       #     credentials_json: "${{ secrets.GCP_CREDENTIALS }}"
       # - uses: "google-github-actions/setup-gcloud@v0"
       - run: nox -s "install(group='hub-cloud')"
+      - name: login testuser1
+        env:
+          LAMIN_ENV: ${{ matrix.lamin_env }}
+          LAMIN_API_KEY: ${{ matrix.lamin_env == 'staging' && secrets.LAMIN_API_KEY_TESTUSER1_STAGING || secrets.LAMIN_API_KEY_TESTUSER1 }}
+        run: lamin login
+      - name: login testuser2
+        env:
+          LAMIN_ENV: ${{ matrix.lamin_env }}
+          LAMIN_API_KEY: ${{ matrix.lamin_env == 'staging' && secrets.LAMIN_API_KEY_TESTUSER2_STAGING || secrets.LAMIN_API_KEY_TESTUSER2 }}
+        run: lamin login
       - run: nox -s "build(lamin_env='${{ matrix.lamin_env }}', group='hub-cloud')"
       - uses: actions/upload-artifact@v4
         if: ${{ matrix.lamin_env == 'prod' }}
@@ -104,11 +122,12 @@ jobs:
       - run: pip install "laminci@git+https://x-access-token:${{ secrets.LAMIN_BUILD_DOCS }}@github.com/laminlabs/laminci"
       - run: nox -s "install(group='core')"
       - run: nox -s lint
+      - name: login testuser1
+        env:
+          LAMIN_API_KEY: ${{ secrets.LAMIN_API_KEY_TESTUSER1 }}
+        run: lamin login
       - name: Run core tests
         run: nox -s core
-        env:
-          TMP_AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          TMP_AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
       - name: Run evolve tests
         run: nox -s evolve
       - uses: actions/upload-artifact@v4
@@ -124,8 +143,8 @@ jobs:
     steps:
       - uses: aws-actions/configure-aws-credentials@v4
         with:
-          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-access-key-id: ${{ secrets.OPEN_SOURCE_CI_AWS_DEV_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.OPEN_SOURCE_CI_AWS_DEV_SECRET_ACCESS_KEY }}
           aws-region: eu-central-1
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
@@ -137,8 +156,8 @@ jobs:
       - name: Set env file for local test of edge functions
         run: |
           touch .env.local
-          echo "AWS_ACCESS_KEY_ID_LAMIN_MANAGER=${{ secrets.AWS_ACCESS_KEY_ID }}" >> .env.local
-          echo "AWS_SECRET_ACCESS_KEY_LAMIN_MANAGER=${{ secrets.AWS_SECRET_ACCESS_KEY }}" >> .env.local
+          echo "AWS_ACCESS_KEY_ID_LAMIN_MANAGER=${{ secrets.AWS_ACCESS_KEY_ID_LAMIN_MANAGER_TEST }}" >> .env.local
+          echo "AWS_SECRET_ACCESS_KEY_LAMIN_MANAGER=${{ secrets.AWS_SECRET_ACCESS_KEY_LAMIN_MANAGER_TEST }}" >> .env.local
         working-directory: laminhub/backend/services/central/supabase
       - uses: actions/setup-python@v6
         with:
@@ -169,11 +188,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 13
     steps:
-      - uses: aws-actions/configure-aws-credentials@v4
-        with:
-          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          aws-region: eu-central-1
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v6
         with:
@@ -182,6 +196,10 @@ jobs:
           cache-dependency-path: ".github/workflows/build.yml"
       - run: pip install "laminci@git+https://x-access-token:${{ secrets.LAMIN_BUILD_DOCS }}@github.com/laminlabs/laminci"
       - run: nox -s "install(group='connectivity')"
+      - name: login testuser1
+        env:
+          LAMIN_API_KEY: ${{ secrets.LAMIN_API_KEY_TESTUSER1 }}
+        run: lamin login
       - name: cache mitmproxy
         id: cache-mitmproxy
         uses: actions/cache@v4
@@ -285,11 +303,6 @@ jobs:
       issues: write
       pull-requests: write
     steps:
-      - uses: aws-actions/configure-aws-credentials@v4
-        with:
-          aws-access-key-id: ${{ secrets.OPEN_SOURCE_CI_AWS_DEV_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.OPEN_SOURCE_CI_AWS_DEV_SECRET_ACCESS_KEY }}
-          aws-region: eu-central-1
       - uses: actions/checkout@v4
         with:
           submodules: recursive
