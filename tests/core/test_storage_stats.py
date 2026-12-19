@@ -55,13 +55,14 @@ def test_get_stat_file_cloud_http():
     assert hash_type == "md5-etag"
     assert size == 11324
 
-    # no ETag
     path = UPath("https://zenodo.org/records/16375073/files/spindr_full.zip")
-    assert get_stat_file_cloud(path.stat().as_info(), "https") == (
-        3827866663,
-        None,
-        None,
-    )
+    size, hash, hash_type = get_stat_file_cloud(path.stat().as_info(), "https")
+    assert hash == "GFnauD4xmB89EY0YSCvpHw"
+    assert hash_type == "md5-etag"
+    assert size == 3827866663
+
+    # no ETag
+    assert get_stat_file_cloud({"size": 16}, "https") == (16, None, None)
 
 
 def test_get_stat_dir_cloud_aws():
