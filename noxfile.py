@@ -6,8 +6,6 @@ import nox
 from laminci import convert_executable_md_files
 from laminci.nox import (
     build_docs,
-    login_testuser1,
-    login_testuser2,
     run,
     run_pre_commit,
 )
@@ -92,8 +90,6 @@ uv pip install --system git+https://github.com/laminlabs/bionty
 )
 def build(session: nox.Session, group: str, lamin_env: str):
     env = {"LAMIN_ENV": lamin_env, "LAMIN_TESTING": "true"}
-    login_testuser1(session, env=env)
-    login_testuser2(session, env=env)
     # Docs notebooks are stored as markdown; convert them back to ipynb to run.
     convert_executable_md_files(f"./docs/{group}")
     if group == "hub-prod":
@@ -108,7 +104,6 @@ def build(session: nox.Session, group: str, lamin_env: str):
 
 @nox.session
 def hub_local(session: nox.Session):
-    os.environ["AWS_SECRET_ACCESS_KEY_DEV_S3"] = os.environ["AWS_ACCESS_KEY_ID"]
     # the -n 1 is to ensure that supabase thread exits properly
     run(
         session,
@@ -119,14 +114,6 @@ def hub_local(session: nox.Session):
 
 @nox.session
 def core(session: nox.Session):
-    # we need AWS to retrieve credentials for testuser1, but want to eliminate
-    # them after that
-    os.environ["AWS_ACCESS_KEY_ID"] = os.environ["TMP_AWS_ACCESS_KEY_ID"]
-    os.environ["AWS_SECRET_ACCESS_KEY"] = os.environ["TMP_AWS_SECRET_ACCESS_KEY"]
-    login_testuser1(session)
-    # mimic anonymous access
-    del os.environ["AWS_ACCESS_KEY_ID"]
-    del os.environ["AWS_SECRET_ACCESS_KEY"]
     run(session, f"pytest {COVERAGE_ARGS} ./tests/core", env=os.environ)
 
 
@@ -137,8 +124,6 @@ def evolve(session: nox.Session):
 
 @nox.session
 def connectivity(session: nox.Session):
-    login_testuser1(session)
-
     env = {
         "HTTP_PROXY": "http://127.0.0.1:8080",
         "HTTPS_PROXY": "http://127.0.0.1:8080",
