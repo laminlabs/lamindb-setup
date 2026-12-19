@@ -13,10 +13,12 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import pathlib
 from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING
 
 import psutil
+from blake3 import blake3
 
 HASH_LENGTH = 22
 
@@ -85,10 +87,50 @@ def hash_string(string: str) -> str:
     return to_b64_str(hashlib.md5(string.encode("utf-8")).digest())[:HASH_LENGTH]
 
 
+MiB = 1024**2
+
+
+def _n_cpus() -> int:
+    """Number of CPUs this process can use."""
+    try:
+        return len(psutil.Process().cpu_affinity())
+    except AttributeError:  # cpu_affinity() isn't available on macOS
+        return psutil.cpu_count()
+
+
 def hash_file(
     file_path: Path,
     file_size: int | None = None,
-    chunk_size: int | None = 50 * 1024 * 1024,
+    n_threads: int | None = None,
+) -> tuple[int, str, str]:
+    """Hash the full content of a file with BLAKE3 (type `"blake3"`).
+
+    The digest is truncated to its first 16 bytes, 22 characters in base64,
+    like the other hashes in the `hash` field. It is the same for any number
+    of threads.
+
+    Args:
+        file_path: Path to a local file.
+        file_size: Size of the file, if already known.
+        n_threads: Number of threads that hash the file in parallel.
+            Defaults to the number of CPUs, as in `hash_dir()`.
+    """
+    if file_size is None:
+        file_size = pathlib.Path(file_path).stat().st_size
+    if n_threads is None:
+        n_threads = _n_cpus()
+    hasher = blake3(max_threads=max(1, n_threads))
+    hasher.update_mmap(file_path)
+    return file_size, to_b64_str(hasher.digest(length=16))[:HASH_LENGTH], "blake3"
+
+
+# the hash_file() of earlier versions, which only covers the first and the last
+# chunk of larger files ("sha1-fl"); keep it for about a year so that records
+# saved with it can be found and updated
+def hash_file_first_last_50MB(
+    file_path: Path,
+    file_size: int | None = None,
+    chunk_size: int | None = 50 * MiB,
 ) -> tuple[int, str, str]:
     with open(file_path, "rb") as fp:
         if file_size is None:
@@ -115,13 +157,11 @@ def hash_dir(path: Path) -> tuple[int, str, str, int]:
     files = (subpath for subpath in path.rglob("*") if subpath.is_file())
 
     def hash_size(file):
-        size, hash, _ = hash_file(file)
+        # the per-file hashes of earlier versions keep "md5-d" unchanged
+        size, hash, _ = hash_file_first_last_50MB(file)
         return hash, size
 
-    try:
-        n_workers = len(psutil.Process().cpu_affinity())
-    except AttributeError:
-        n_workers = psutil.cpu_count()
+    n_workers = _n_cpus()
     if n_workers > 1:
         with ThreadPoolExecutor(n_workers) as pool:
             hashes_sizes = pool.map(hash_size, files)
