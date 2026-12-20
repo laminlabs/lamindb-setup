@@ -9,6 +9,7 @@ from django.db.transaction import TransactionManagementError
 from django.db.utils import OperationalError
 from lamindb_setup.core import _db_token
 from lamindb_setup.core._db_token import (
+    _BEGIN_WITH_SESSION_DEFAULTS,
     DBToken,
     DBTokenManager,
     _begin,
@@ -456,7 +457,7 @@ def test_autocommit_statement_commits_and_runs_hooks():
         return "done"
 
     assert _run_autocommit_with_token(connection, "jwt", operation) == "done"
-    assert connection.connection.begun[0][0] == "BEGIN"
+    assert connection.connection.begun == [(_BEGIN_WITH_SESSION_DEFAULTS, None)]
     assert connection.connection.server_statements == [
         ("SELECT set_token(%s, true)", ("jwt",))
     ]
@@ -509,7 +510,8 @@ def test_autocommit_statement_honors_needs_rollback():
     assert connection.rollback_exc is None
 
 
-def test_autocommit_statement_restores_flags_when_begin_fails():
+@pytest.mark.parametrize("status", [TransactionStatus.IDLE, TransactionStatus.INERROR])
+def test_autocommit_statement_restores_flags_when_begin_fails(status):
     connection = _Conn()
 
     def earlier():
@@ -518,12 +520,13 @@ def test_autocommit_statement_restores_flags_when_begin_fails():
     connection.run_on_commit.append((set(), earlier, False))
 
     def execute(_sql, _params=None):
+        connection.connection.info.transaction_status = status
         raise RuntimeError("begin failed")
 
     connection.connection.cursor = lambda: _FailCursor(execute)
     with pytest.raises(RuntimeError, match="begin failed"):
         _run_autocommit_with_token(connection, "jwt", lambda: "nope")
-    assert connection.connection.rollbacks == 0
+    assert connection.connection.rollbacks == int(status != TransactionStatus.IDLE)
     assert len(connection.run_on_commit) == 1
     assert connection.autocommit is True
     assert connection.in_atomic_block is False
@@ -700,9 +703,17 @@ def test_manager_registers_resets_and_sets_token_once(monkeypatch):
         nested.atomic_blocks.append(object())
         live_atomic.__enter__(live_atomic("default", savepoint=True, durable=False))
         assert not hasattr(nested.connection, "server_statements")
+        assert nested.connection.begun == []
+
+        manual = _Conn()
+        manual.autocommit = False
+        connections["default"] = manual
+        live_atomic.__enter__(live_atomic("default", savepoint=True, durable=False))
+        assert manual.connection.begun == []
 
         manager.set(db_token, "other")
         live_atomic.__enter__(live_atomic("other", savepoint=True, durable=False))
+        assert other.connection.begun == [(_BEGIN_WITH_SESSION_DEFAULTS, None)]
         assert other.connection.server_statements == [
             ("SELECT set_token(%s, true)", ("jwt",))
         ]
