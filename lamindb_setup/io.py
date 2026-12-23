@@ -52,28 +52,11 @@ def _quote_ident(name: str) -> str:
 
 
 def _sql_int_list(values: list[int]) -> str:
-    if not values:
-        raise ValueError("at least one space id is required")
-    rendered: list[str] = []
-    for value in values:
-        if isinstance(value, bool) or not isinstance(value, int):
-            raise TypeError(f"space id must be an int, got {value!r}")
-        rendered.append(str(value))
-    return ", ".join(rendered)
+    return ", ".join(str(value) for value in values)
 
 
 def _has_space_column(model: type[models.Model]) -> bool:
     return any(field.column == "space_id" for field in model._meta.concrete_fields)
-
-
-def _resolve_remote_model(registry: type[models.Model], remote: Any) -> Any:
-    if not isinstance(remote, str):
-        return remote
-    from django.apps import apps
-
-    if "." in remote:
-        return apps.get_model(remote)
-    return apps.get_model(registry._meta.app_label, remote)
 
 
 def _export_where(registry: type[models.Model], space_ids: list[int]) -> str | None:
@@ -94,16 +77,11 @@ def _export_where(registry: type[models.Model], space_ids: list[int]) -> str | N
     for field in registry._meta.concrete_fields:
         if getattr(field, "remote_field", None) is None:
             continue
-        remote = _resolve_remote_model(registry, field.related_model)
+        remote = field.related_model
         column = _quote_ident(field.column)
-        if remote._meta.db_table == "lamindb_space":
-            predicate = f"{column} IN ({id_list})"
-        elif _has_space_column(remote):
-            pk = getattr(remote._meta.pk, "column", None)
-            if not pk:
-                continue
+        if _has_space_column(remote):
             predicate = (
-                f"{column} IN (SELECT {_quote_ident(pk)} FROM "
+                f"{column} IN (SELECT {_quote_ident(remote._meta.pk.column)} FROM "
                 f"{_quote_ident(remote._meta.db_table)} "
                 f"WHERE {_quote_ident('space_id')} IN ({id_list}))"
             )
@@ -155,16 +133,12 @@ def _flatten_space_arg(space: Any) -> list[Any]:
 
 
 def _space_id_for_token(token: str, rows: list[tuple[int, str, str]]) -> int:
-    if not rows:
-        raise ValueError(f"space {token!r} was not found")
     uid_hits = [row[0] for row in rows if row[1] == token]
-    if len(uid_hits) == 1:
+    if uid_hits:
         return uid_hits[0]
     name_hits = [row[0] for row in rows if row[2].lower() == token.lower()]
-    if len(name_hits) == 1:
+    if name_hits:
         return name_hits[0]
-    if uid_hits or name_hits:
-        raise ValueError(f"space {token!r} is ambiguous")
     raise ValueError(f"space {token!r} was not found")
 
 
