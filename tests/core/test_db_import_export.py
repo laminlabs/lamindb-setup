@@ -1,10 +1,22 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
+from unittest.mock import MagicMock, PropertyMock, patch
+from uuid import uuid4
 
 import pandas as pd
 import pytest
-from lamindb_setup.io import _get_registries, export_db, import_db
+from lamindb_setup.io import (
+    _export_full_table,
+    _extra_space_warning,
+    _fetch_space_rows,
+    _get_registries,
+    _resolve_export_space_ids,
+    compare_record_counts,
+    count_instance_records,
+    export_db,
+    import_db,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
@@ -177,6 +189,217 @@ def test_exportdb_handles_mixed_null_and_string_values(
 
     gene1.delete(permanent=True)
     gene2.delete(permanent=True)
+
+
+def _uids(frame: pd.DataFrame) -> set[str]:
+    return set(frame["uid"].astype(str))
+
+
+def test_exportdb_limits_rows_to_all_space(
+    simple_instance: Callable, cleanup_export_dir: Path
+):
+    import lamindb as ln
+    from lamindb.models import ULabelBlock
+
+    suffix = uuid4().hex[:8]
+    space = ln.Space(name=f"Restricted-{suffix}").save()
+    public = ln.ULabel(name=f"public-{suffix}").save()
+    private = ln.ULabel(name=f"private-{suffix}", space=space).save()
+    secret_branch = ln.Branch(name=f"secret-{suffix}", space=space).save()
+    public_block = ULabelBlock(
+        ulabel=public, content=f"public-note-{suffix}", kind="comment"
+    ).save()
+    private_block = ULabelBlock(
+        ulabel=private, content=f"secret-note-{suffix}", kind="comment"
+    ).save()
+
+    try:
+        default_counts = count_instance_records()
+        included_counts = count_instance_records(space=space)
+        assert included_counts["lamindb.ULabel"] == default_counts["lamindb.ULabel"] + 1
+
+        assert _resolve_export_space_ids(space) == [1, space.id]
+        assert _resolve_export_space_ids(space.id) == [1, space.id]
+        assert _resolve_export_space_ids(space.uid) == [1, space.id]
+        assert _resolve_export_space_ids(space.name.lower()) == [1, space.id]
+        assert _resolve_export_space_ids([1, space.uid, space.name]) == [1, space.id]
+        with pytest.raises(ValueError, match="not found"):
+            _resolve_export_space_ids(f"missing-{suffix}")
+
+        warning = _extra_space_warning(
+            [1],
+            [(1, "a" * 12, "all"), (space.id, space.uid, space.name)],
+        )
+        assert warning is not None
+        assert space.name in warning
+        assert "space_id=1" in warning
+
+        with patch("lamindb_setup.logger.warning") as mocked_warning:
+            export_db(module_names=["lamindb"], output_dir=cleanup_export_dir)
+        messages = [str(call.args[0]) for call in mocked_warning.call_args_list]
+        assert any(space.name in message for message in messages)
+
+        labels = pd.read_parquet(cleanup_export_dir / "lamindb_ulabel.parquet")
+        assert public.uid in _uids(labels)
+        assert private.uid not in _uids(labels)
+        assert labels["space_id"].astype(int).eq(1).all()
+
+        branches = pd.read_parquet(cleanup_export_dir / "lamindb_branch.parquet")
+        assert secret_branch.uid not in _uids(branches)
+        assert "main" in set(branches["name"].astype(str))
+
+        spaces = pd.read_parquet(cleanup_export_dir / "lamindb_space.parquet")
+        assert space.uid not in _uids(spaces)
+        assert "all" in set(spaces["name"].astype(str))
+
+        blocks = pd.read_parquet(cleanup_export_dir / "lamindb_ulabelblock.parquet")
+        contents = set(blocks["content"].astype(str))
+        assert f"public-note-{suffix}" in contents
+        assert f"secret-note-{suffix}" not in contents
+
+        users = pd.read_parquet(cleanup_export_dir / "lamindb_user.parquet")
+        assert len(users) > 0
+
+        included_dir = cleanup_export_dir / "with-restricted"
+        export_db(
+            module_names=["lamindb"],
+            output_dir=included_dir,
+            space=space.uid,
+        )
+        included_labels = pd.read_parquet(included_dir / "lamindb_ulabel.parquet")
+        assert public.uid in _uids(included_labels)
+        assert private.uid in _uids(included_labels)
+        included_spaces = pd.read_parquet(included_dir / "lamindb_space.parquet")
+        assert space.uid in _uids(included_spaces)
+        included_blocks = pd.read_parquet(included_dir / "lamindb_ulabelblock.parquet")
+        assert f"secret-note-{suffix}" in set(included_blocks["content"].astype(str))
+
+        included_warning = _extra_space_warning(
+            [1, space.id],
+            [(1, "a" * 12, "all"), (space.id, space.uid, space.name)],
+        )
+        assert included_warning is not None
+        assert "included additional spaces" in included_warning
+        assert space.name in included_warning
+    finally:
+        private_block.delete(permanent=True)
+        public_block.delete(permanent=True)
+        private.delete(permanent=True)
+        public.delete(permanent=True)
+        secret_branch.delete(permanent=True)
+        space.delete(permanent=True)
+
+
+def test_export_space_argument_errors(simple_instance: Callable):
+    import lamindb as ln
+
+    with pytest.raises(TypeError, match="space id, uid, name"):
+        _resolve_export_space_ids(True)
+    with pytest.raises(TypeError, match="space id, uid, name"):
+        _resolve_export_space_ids(1.5)
+    with pytest.raises(TypeError, match="space id, uid, name"):
+        _resolve_export_space_ids([True])
+    with pytest.raises(TypeError, match="space id, uid, name"):
+        _resolve_export_space_ids([object()])
+    with pytest.raises(ValueError, match="not saved"):
+        _resolve_export_space_ids(ln.Space(name=f"unsaved-{uuid4().hex[:8]}"))
+    with pytest.raises(ValueError, match="unknown space id"):
+        _resolve_export_space_ids(999_999)
+    with pytest.raises(ValueError, match="not found"):
+        _resolve_export_space_ids("missing-space", rows=[])
+
+
+def test_fetch_space_rows_handles_database_error(simple_instance: Callable):
+    from django.db.utils import DatabaseError
+
+    with patch("django.db.connection.cursor", side_effect=DatabaseError("missing")):
+        assert _fetch_space_rows() == []
+
+
+def test_compare_record_counts_reports_mismatches():
+    original = {"lamindb.ULabel": 3, "lamindb.Artifact": 4}
+    clone = {"lamindb.ULabel": 4, "lamindb.Record": 5}
+
+    assert (
+        compare_record_counts(original, {"lamindb.ULabel": 3, "lamindb.Artifact": 5})
+        == {}
+    )
+    assert compare_record_counts(original, clone) == {
+        "lamindb.Artifact": (4, 0),
+        "lamindb.Record": (0, 5),
+    }
+
+
+def test_count_instance_records_handles_query_errors(simple_instance: Callable):
+    from django.db import OperationalError
+
+    with patch(
+        "lamindb_setup.io._export_where", side_effect=OperationalError("no such table")
+    ):
+        counts = count_instance_records()
+
+    assert counts
+    assert set(counts.values()) == {0}
+
+
+def test_exportdb_writes_chunked_tables(
+    simple_instance: Callable, cleanup_export_dir: Path
+):
+    import lamindb as ln
+
+    suffix = uuid4().hex[:8]
+    first = ln.ULabel(name=f"chunk-a-{suffix}").save()
+    second = ln.ULabel(name=f"chunk-b-{suffix}").save()
+    try:
+        export_db(
+            module_names=["lamindb"],
+            output_dir=cleanup_export_dir,
+            chunk_size=1,
+        )
+        labels = pd.read_parquet(cleanup_export_dir / "lamindb_ulabel.parquet")
+        assert first.uid in set(labels["uid"].astype(str))
+        assert second.uid in set(labels["uid"].astype(str))
+        assert not list(cleanup_export_dir.glob("*_chunk_*.parquet"))
+    finally:
+        first.delete(permanent=True)
+        second.delete(permanent=True)
+
+
+def test_export_full_table_postgresql_filters_spaces(
+    simple_instance: Callable, cleanup_export_dir: Path
+):
+    import lamindb_setup as ln_setup
+
+    cleanup_export_dir.mkdir(parents=True, exist_ok=True)
+    csv_bytes = b"id,uid,name\n1,aaaaaaaaaaaa,all\n"
+
+    copy_cm = MagicMock()
+    copy_cm.__enter__.return_value = [csv_bytes]
+    copy_cm.__exit__.return_value = False
+    cursor = MagicMock()
+    cursor.copy.return_value = copy_cm
+    cursor_cm = MagicMock()
+    cursor_cm.__enter__.return_value = cursor
+    cursor_cm.__exit__.return_value = False
+
+    with (
+        patch.object(
+            type(ln_setup.settings.instance),
+            "dialect",
+            new_callable=PropertyMock,
+            return_value="postgresql",
+        ),
+        patch("django.db.connection.cursor", return_value=cursor_cm),
+        patch("lamindb_setup.io.transaction.atomic"),
+    ):
+        _export_full_table(("lamindb", "Space", None), cleanup_export_dir, 500_000, [1])
+        _export_full_table(("lamindb", "User", None), cleanup_export_dir, 500_000, [1])
+
+    copy_sql = [call.args[0] for call in cursor.copy.call_args_list]
+    assert any("WHERE" in sql for sql in copy_sql)
+    assert any("WHERE" not in sql for sql in copy_sql)
+    assert (cleanup_export_dir / "lamindb_space.parquet").exists()
+    assert (cleanup_export_dir / "lamindb_user.parquet").exists()
 
 
 def test_import_db_from_parquet(simple_instance: Callable, tmp_path: Path):

@@ -12,7 +12,10 @@ from django.db import models, transaction
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
-    from typing import Literal
+    from typing import Any, Literal
+
+# The built-in `all` space. Instance init inserts it first, so its id is 1.
+DEFAULT_EXPORT_SPACE_ID = 1
 
 
 def _import_schema_module(module_name: str):
@@ -42,10 +45,179 @@ def _get_registries(module_name: str) -> list[str]:
     ]
 
 
+def _quote_ident(name: str) -> str:
+    from django.db import connection
+
+    return connection.ops.quote_name(name)
+
+
+def _sql_int_list(values: list[int]) -> str:
+    return ", ".join(str(value) for value in values)
+
+
+def _has_space_column(model: type[models.Model]) -> bool:
+    return any(field.column == "space_id" for field in model._meta.concrete_fields)
+
+
+def _export_where(registry: type[models.Model], space_ids: list[int]) -> str | None:
+    """SQL predicate limiting a table to the exported spaces.
+
+    Tables with `space_id` are filtered on that column. The space registry is
+    filtered on its primary key. Other tables keep a row only when every foreign
+    key into a space-scoped table points at an included space, so link rows and
+    attached blocks cannot publish records from a restricted space.
+    """
+    id_list = _sql_int_list(space_ids)
+    if _has_space_column(registry):
+        return f"{_quote_ident('space_id')} IN ({id_list})"
+    if registry._meta.db_table == "lamindb_space":
+        return f"{_quote_ident(registry._meta.pk.column)} IN ({id_list})"
+
+    conditions: list[str] = []
+    for field in registry._meta.concrete_fields:
+        if getattr(field, "remote_field", None) is None:
+            continue
+        remote = field.related_model
+        column = _quote_ident(field.column)
+        if _has_space_column(remote):
+            predicate = (
+                f"{column} IN (SELECT {_quote_ident(remote._meta.pk.column)} FROM "
+                f"{_quote_ident(remote._meta.db_table)} "
+                f"WHERE {_quote_ident('space_id')} IN ({id_list}))"
+            )
+        else:
+            continue
+        if field.null:
+            predicate = f"{column} IS NULL OR {predicate}"
+        conditions.append(f"({predicate})")
+    if not conditions:
+        return None
+    return " AND ".join(conditions)
+
+
+def _fetch_space_rows() -> list[tuple[int, str, str]]:
+    from django.db import connection, transaction
+    from django.db.utils import DatabaseError
+
+    try:
+        with transaction.atomic():
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT id, uid, name FROM lamindb_space")
+                rows: list[tuple[int, str, str]] = []
+                for row in cursor.fetchall():
+                    rows.append((int(row[0]), str(row[1]), str(row[2])))
+                return rows
+    except DatabaseError:
+        return []
+
+
+def _looks_like_space(value: Any) -> bool:
+    return hasattr(value, "id") and not isinstance(value, str | bytes | int)
+
+
+def _flatten_space_arg(space: Any) -> list[Any]:
+    from collections.abc import Iterable
+
+    if space is None:
+        return []
+    if isinstance(space, bool):
+        raise TypeError("`space` must be a space id, uid, name, or Space record")
+    if isinstance(space, int | str) or _looks_like_space(space):
+        return [space]
+    if isinstance(space, Iterable):
+        return list(space)
+    raise TypeError(
+        "`space` must be a space id, uid, name, Space record, or a list of those, "
+        f"not {type(space).__name__}"
+    )
+
+
+def _space_id_for_token(token: str, rows: list[tuple[int, str, str]]) -> int:
+    uid_hits = [row[0] for row in rows if row[1] == token]
+    if uid_hits:
+        return uid_hits[0]
+    name_hits = [row[0] for row in rows if row[2].lower() == token.lower()]
+    if name_hits:
+        return name_hits[0]
+    raise ValueError(f"space {token!r} was not found")
+
+
+def _coerce_space_id(item: Any, rows: list[tuple[int, str, str]]) -> int:
+    if isinstance(item, bool):
+        raise TypeError("`space` must be a space id, uid, name, or Space record")
+    if isinstance(item, int):
+        return item
+    if isinstance(item, str):
+        return _space_id_for_token(item, rows)
+    if _looks_like_space(item):
+        space_id = getattr(item, "id", None)
+        if space_id is None:
+            raise ValueError("space record is not saved")
+        return int(space_id)
+    raise TypeError(
+        "`space` values must be a space id, uid, name, or Space record, "
+        f"not {type(item).__name__}"
+    )
+
+
+def _resolve_export_space_ids(
+    space: Any = None,
+    rows: list[tuple[int, str, str]] | None = None,
+) -> list[int]:
+    """Space ids to export. Always includes the `all` space (id=1).
+
+    `space` adds further spaces, the same way queries include another branch
+    alongside `main`. Accepts an id, uid, name, Space record, or a list of those.
+    """
+    items = _flatten_space_arg(space)
+    if rows is None and items:
+        rows = _fetch_space_rows()
+    rows = rows or []
+    space_ids = [DEFAULT_EXPORT_SPACE_ID]
+    for item in items:
+        space_id = _coerce_space_id(item, rows)
+        if space_id not in space_ids:
+            space_ids.append(space_id)
+    if items:
+        known = {row[0] for row in rows}
+        missing = [space_id for space_id in space_ids if space_id not in known]
+        if missing:
+            rendered = ", ".join(str(space_id) for space_id in missing)
+            raise ValueError(f"unknown space id(s): {rendered}")
+    return space_ids
+
+
+def _extra_space_warning(
+    space_ids: list[int], rows: list[tuple[int, str, str]]
+) -> str | None:
+    extra = [
+        (space_id, name)
+        for space_id, _uid, name in rows
+        if space_id != DEFAULT_EXPORT_SPACE_ID
+    ]
+    if not extra:
+        return None
+    included_ids = set(space_ids)
+    omitted = [name for space_id, name in extra if space_id not in included_ids]
+    included = [name for space_id, name in extra if space_id in included_ids]
+    message = "instance has spaces besides 'all'"
+    if omitted:
+        message += f" ({', '.join(omitted)}) that are excluded from the export"
+    if included:
+        message += f"; included additional spaces: {', '.join(included)}"
+    else:
+        message += (
+            f". exporting only the 'all' space (space_id={DEFAULT_EXPORT_SPACE_ID}); "
+            "pass space to include others"
+        )
+    return message
+
+
 def _export_full_table(
     registry_info: tuple[str, str, str | None],
     directory: Path,
     chunk_size: int,
+    space_ids: list[int],
 ) -> list[tuple[str, Path]] | str:
     """Export a registry table to parquet.
 
@@ -59,6 +231,7 @@ def _export_full_table(
             is None for regular tables or the field name for M2M link tables.
         directory: Output directory for parquet files.
         chunk_size: Maximum rows per chunk for SQLite large tables.
+        space_ids: Space ids to keep. Tables with `space_id` export only these rows.
 
     Returns:
         String identifier for single-file exports, or list of (table_name, chunk_path) tuples for chunked exports that need merging.
@@ -76,18 +249,27 @@ def _export_full_table(
         registry = getattr(registry, field_name).through
 
     table_name = registry._meta.db_table
+    where = _export_where(registry, space_ids)
+    where_sql = f" WHERE {where}" if where else ""
 
     try:
         if ln_setup.settings.instance.dialect == "postgresql":
             buffer = io.BytesIO()
+            if where:
+                copy_sql = (
+                    f'COPY (SELECT * FROM "{table_name}" WHERE {where}) '
+                    "TO STDOUT WITH (FORMAT CSV, HEADER TRUE)"
+                )
+            else:
+                copy_sql = (
+                    f'COPY "{table_name}" TO STDOUT WITH (FORMAT CSV, HEADER TRUE)'
+                )
             # cursor.copy() bypasses execute wrappers. Atomic.__enter__ calls
             # set_token, and the transaction stays open until COPY finishes.
             with transaction.atomic():
                 with connection.cursor() as cursor:
                     cursor.execute("SET statement_timeout = 0")
-                    with cursor.copy(
-                        f'COPY "{table_name}" TO STDOUT WITH (FORMAT CSV, HEADER TRUE)'
-                    ) as copy:
+                    with cursor.copy(copy_sql) as copy:
                         for chunk in copy:
                             # psycopg 3 yields memoryview chunks, which have no decode().
                             buffer.write(bytes(chunk))
@@ -111,7 +293,7 @@ def _export_full_table(
                     "ignore", message="Skipped unsupported reflection"
                 )
                 row_count = pd.read_sql(
-                    f"SELECT COUNT(*) as count FROM {table_name}",
+                    f"SELECT COUNT(*) as count FROM {table_name}{where_sql}",
                     ln_setup.settings.instance.db,
                 ).iloc[0]["count"]
 
@@ -121,7 +303,8 @@ def _export_full_table(
                     for chunk_id in range(num_chunks):
                         offset = chunk_id * chunk_size
                         df = pd.read_sql(
-                            f"SELECT * FROM {table_name} LIMIT {chunk_size} OFFSET {offset}",
+                            f"SELECT * FROM {table_name}{where_sql} "
+                            f"LIMIT {chunk_size} OFFSET {offset}",
                             ln_setup.settings.instance.db,
                         )
                         chunk_file = (
@@ -137,17 +320,22 @@ def _export_full_table(
                         df.to_parquet(chunk_file, compression=None)
                         chunk_files.append((table_name, chunk_file))
                     return chunk_files
+                if where:
+                    df = pd.read_sql(
+                        f"SELECT * FROM {table_name}{where_sql}",
+                        ln_setup.settings.instance.db,
+                    )
                 else:
                     df = pd.read_sql_table(table_name, ln_setup.settings.instance.db)
-                    df = df.astype(
-                        {col: str for col in df.columns if df[col].dtype == "object"}
-                    )
-                    df.to_parquet(directory / f"{table_name}.parquet", compression=None)
-                    return (
-                        f"{module_name}.{model_name}.{field_name}"
-                        if field_name
-                        else f"{module_name}.{model_name}"
-                    )
+                df = df.astype(
+                    {col: str for col in df.columns if df[col].dtype == "object"}
+                )
+                df.to_parquet(directory / f"{table_name}.parquet", compression=None)
+                return (
+                    f"{module_name}.{model_name}.{field_name}"
+                    if field_name
+                    else f"{module_name}.{model_name}"
+                )
     except (ValueError, pd.errors.DatabaseError):
         raise ValueError(
             f"Table '{table_name}' was not found. The instance might need to be migrated."
@@ -160,8 +348,19 @@ def export_db(
     output_dir: str | Path | None = None,
     max_workers: int = 8,
     chunk_size: int = 500_000,
+    space: int | str | Iterable[int | str] | None = None,
 ) -> None:
     """Export registry tables and many-to-many link tables to parquet files.
+
+    Rows are limited to the built-in `all` space (`space_id=1`) unless `space`
+    adds more. This is the same idea as including another branch alongside
+    `main`: the default stays included, and the argument only adds to it.
+    A `Space` record is accepted as well as an id, uid, or name.
+
+    Tables with a `space_id` column export only those spaces. The space registry
+    itself is limited to them. Link tables and attached blocks, which have no
+    `space_id`, keep a row only when every link into a space-scoped table points
+    at an included space. Tables with no space relationship are exported in full.
 
     Args:
         module_names: Module names to export (e.g., ["lamindb", "bionty", "pertdb"]).
@@ -169,11 +368,19 @@ def export_db(
         output_dir: Directory path for exported parquet files.
         max_workers: Number of parallel processes.
         chunk_size: Number of rows per chunk for large tables.
+        space: Additional spaces to export besides `all`. An id, uid, name,
+            Space record, or a list of those.
     """
     import pandas as pd
     from rich.progress import Progress
 
     import lamindb_setup as ln_setup
+
+    space_rows = _fetch_space_rows()
+    space_ids = _resolve_export_space_ids(space, space_rows)
+    warning = _extra_space_warning(space_ids, space_rows)
+    if warning is not None:
+        ln_setup.logger.warning(warning)
 
     if output_dir is None:
         output_dir = f"./{ln_setup.settings.instance.name}_export/"
@@ -201,7 +408,9 @@ def export_db(
         # This must be a ThreadPoolExecutor and not a ProcessPoolExecutor to inherit JWTs
         with ThreadPoolExecutor(max_workers=max_workers) as executor:
             futures = {
-                executor.submit(_export_full_table, task, directory, chunk_size): task
+                executor.submit(
+                    _export_full_table, task, directory, chunk_size, space_ids
+                ): task
                 for task in tasks
             }
 
@@ -219,6 +428,66 @@ def export_db(
         merged_df.to_parquet(directory / f"{table_name}.parquet", compression=None)
         for chunk_file in chunk_files:
             chunk_file.unlink()
+
+
+def count_instance_records(
+    space: int | str | Iterable[int | str] | None = None,
+) -> dict[str, int]:
+    """Count SQLRecord rows that `export_db` would include.
+
+    Uses the same space filter as `export_db`: the `all` space (`space_id=1`)
+    plus any spaces passed in `space`.
+
+    Args:
+        space: Additional spaces to count besides `all`. An id, uid, name,
+            Space record, or a list of those. Same meaning as in `export_db`.
+
+    Returns:
+        Mapping of `app_label.ModelName` to the record count.
+    """
+    from django.apps import apps
+    from django.db import OperationalError, ProgrammingError, connection
+    from lamindb.models import SQLRecord
+
+    import lamindb_setup as ln_setup
+
+    space_ids = _resolve_export_space_ids(space)
+
+    def _count_model(model: type[models.Model]) -> tuple[str, int]:
+        table_name = f"{model._meta.app_label}.{model.__name__}"
+        try:
+            where = _export_where(model, space_ids)
+            sql = f"SELECT COUNT(*) FROM {_quote_ident(model._meta.db_table)}"
+            if where:
+                sql += f" WHERE {where}"
+            with connection.cursor() as cursor:
+                cursor.execute(sql)
+                return table_name, int(cursor.fetchone()[0])
+        except (OperationalError, ProgrammingError) as e:
+            ln_setup.logger.warning(f"Could not count {table_name}: {e}")
+            return table_name, 0
+
+    registries = [model for model in apps.get_models() if issubclass(model, SQLRecord)]
+    with ThreadPoolExecutor(max_workers=10) as executor:
+        results = executor.map(_count_model, registries)
+    return dict(results)
+
+
+def compare_record_counts(
+    original: dict[str, int], clone: dict[str, int]
+) -> dict[str, tuple[int, int]]:
+    """Compare record counts and return mismatches.
+
+    A difference of 1 is allowed because snapshot tracking can create a record
+    while the clone is being built.
+    """
+    mismatches = {}
+    for table in set(original) | set(clone):
+        orig_count = original.get(table, 0)
+        clone_count = clone.get(table, 0)
+        if abs(clone_count - orig_count) > 1:
+            mismatches[table] = (orig_count, clone_count)
+    return mismatches
 
 
 def _serialize_value(val):

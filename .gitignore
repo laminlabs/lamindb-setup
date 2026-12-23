@@ -9,6 +9,7 @@ __pycache__/
 *.py[cod]
 *$py.class
 laminhub-rest/
+.lamin/
 
 # C extensions
 *.so
