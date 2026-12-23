@@ -456,6 +456,66 @@ def export_db(
             chunk_file.unlink()
 
 
+def count_instance_records(
+    space: int | str | Iterable[int | str] | None = None,
+) -> dict[str, int]:
+    """Count SQLRecord rows that `export_db` would include.
+
+    Uses the same space filter as `export_db`: the `all` space (`space_id=1`)
+    plus any spaces passed in `space`.
+
+    Args:
+        space: Additional spaces to count besides `all`. An id, uid, name,
+            Space record, or a list of those. Same meaning as in `export_db`.
+
+    Returns:
+        Mapping of `app_label.ModelName` to the record count.
+    """
+    from django.apps import apps
+    from django.db import OperationalError, ProgrammingError, connection
+    from lamindb.models import SQLRecord
+
+    import lamindb_setup as ln_setup
+
+    space_ids = _resolve_export_space_ids(space)
+
+    def _count_model(model: type[models.Model]) -> tuple[str, int]:
+        table_name = f"{model._meta.app_label}.{model.__name__}"
+        try:
+            where = _export_where(model, space_ids)
+            sql = f"SELECT COUNT(*) FROM {_quote_ident(model._meta.db_table)}"
+            if where:
+                sql += f" WHERE {where}"
+            with connection.cursor() as cursor:
+                cursor.execute(sql)
+                return table_name, int(cursor.fetchone()[0])
+        except (OperationalError, ProgrammingError) as e:
+            ln_setup.logger.warning(f"Could not count {table_name}: {e}")
+            return table_name, 0
+
+    registries = [model for model in apps.get_models() if issubclass(model, SQLRecord)]
+    with ThreadPoolExecutor(max_workers=10) as executor:
+        results = executor.map(_count_model, registries)
+    return dict(results)
+
+
+def compare_record_counts(
+    original: dict[str, int], clone: dict[str, int]
+) -> dict[str, tuple[int, int]]:
+    """Compare record counts and return mismatches.
+
+    A difference of 1 is allowed because snapshot tracking can create a record
+    while the clone is being built.
+    """
+    mismatches = {}
+    for table in set(original) | set(clone):
+        orig_count = original.get(table, 0)
+        clone_count = clone.get(table, 0)
+        if abs(clone_count - orig_count) > 1:
+            mismatches[table] = (orig_count, clone_count)
+    return mismatches
+
+
 def _serialize_value(val):
     """Convert value to JSON string if it's a dict, list, or numpy array, otherwise return as-is."""
     # keep dynamic import to minimize import time

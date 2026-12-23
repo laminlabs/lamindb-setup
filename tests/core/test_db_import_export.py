@@ -10,6 +10,7 @@ from lamindb_setup.io import (
     _extra_space_warning,
     _get_registries,
     _resolve_export_space_ids,
+    count_instance_records,
     export_db,
     import_db,
 )
@@ -210,10 +211,8 @@ def test_exportdb_limits_rows_to_all_space(
     ).save()
 
     try:
-        from lamin_cli.clone._clone_verification import _count_instance_records
-
-        default_counts = _count_instance_records()
-        included_counts = _count_instance_records([1, space.id])
+        default_counts = count_instance_records()
+        included_counts = count_instance_records(space=space)
         assert included_counts["lamindb.ULabel"] == default_counts["lamindb.ULabel"] + 1
 
         assert _resolve_export_space_ids(space) == [1, space.id]
