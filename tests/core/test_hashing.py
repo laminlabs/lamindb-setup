@@ -9,38 +9,64 @@ from lamindb_setup.core.hashing import (
     b16_to_b64,
     hash_and_encode_as_b62,
     hash_code,
+    hash_dir,
     hash_file,
+    hash_file_first_last_50MB,
+    hash_from_hashes_list,
     hash_string,
     to_b64_str,
 )
 
 
 def test_compute_hash():
+    # first 16 bytes of the official BLAKE3 test vectors, in base64
     files = [
-        # file_content, hash, chunk_size, hash_type, file_size
-        ("a", "DMF1ucDxtqgxw5niaXcmYQ", None, "md5", 1),
-        ("b", "kutf_uauL-w61xx3dTFXjw", None, "md5", 1),
-        ("abc", "kAFQmDzST7DWlj99KOF_cg", None, "md5", 3),
-        ("a", "DMF1ucDxtqgxw5niaXcmYQ", 1, "md5", 1),
-        ("b", "kutf_uauL-w61xx3dTFXjw", 1, "md5", 1),
-        # the last case here triggers multi-chunk compute with sha1
-        ("abc", "p0EbDbQEP1wS-Tw6TuBjKS", 1, "sha1-fl", 3),
+        ("", b16_to_b64("af1349b9f5f9a1a6a0404dea36dcc949"), 0),
+        ("abc", b16_to_b64("6437b3ac38465133ffb63b75273a8db5"), 3),
     ]
-    for content, hash, chunk_size, hash_type, file_size in files:
+    for content, hash, file_size in files:
         assert len(hash) == HASH_LENGTH
         filepath = Path("file_1")
         filepath.write_text(content)
-        if hash_type == "md5":
-            computed_hash_from_string = hash_string(content)
-            assert computed_hash_from_string == hash
-        computed_size, computed_hash, computed_hash_type = hash_file(
-            filepath, chunk_size=chunk_size
-        )
-        assert computed_hash == hash
-        assert computed_hash_type == hash_type
-        assert computed_size == file_size
-        assert computed_size == filepath.stat().st_size
+        assert hash_file(filepath) == (file_size, hash, "blake3")
+        assert hash_file(filepath, n_threads=1) == (file_size, hash, "blake3")
         filepath.unlink()
+
+
+def test_hash_file_full_content(tmp_path):
+    # two 120 MiB files that only differ in the middle, written sparse
+    size = 120 * 1024**2
+    for byte in (b"a", b"b"):
+        with open(tmp_path / byte.decode(), "wb") as f:
+            f.truncate(size)
+            f.seek(size // 2)
+            f.write(byte)
+    hashes = [hash_file(tmp_path / name) for name in ("a", "b")]
+    # one thread gives the same hashes as the default (one per CPU)
+    assert [hash_file(tmp_path / name, n_threads=1) for name in ("a", "b")] == hashes
+    assert hashes[0] != hashes[1]
+    assert [h[2] for h in hashes] == ["blake3", "blake3"]
+    first_last_hashes = [
+        hash_file_first_last_50MB(tmp_path / name) for name in ("a", "b")
+    ]
+    # the first-last hash only covers the first and last 50 MiB
+    assert first_last_hashes[0] == first_last_hashes[1]
+    assert first_last_hashes[0][2] == "sha1-fl"
+    # folders keep the first-last per-file hashes until "md5-d2"
+    assert hash_dir(tmp_path)[1] == hash_from_hashes_list([first_last_hashes[0][1]] * 2)
+
+
+def test_hash_file_first_last_50MB():
+    filepath = Path("file_1")
+    filepath.write_text("abc")
+    # the hash of earlier versions for chunk_size=1
+    assert hash_file_first_last_50MB(filepath, chunk_size=1)[1:] == (
+        "p0EbDbQEP1wS-Tw6TuBjKS",
+        "sha1-fl",
+    )
+    # up to one chunk it's the md5 of the content
+    assert hash_file_first_last_50MB(filepath) == (3, hash_string("abc"), "md5")
+    filepath.unlink()
 
 
 def test_base64():
