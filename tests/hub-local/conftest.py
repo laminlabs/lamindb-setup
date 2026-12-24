@@ -35,6 +35,9 @@ from supabase_auth.errors import AuthApiError
 
 supabase_resources = _SupabaseLocalResources()
 
+# the supabase-local server inserted by LocalSeed
+RESOURCE_DB_SERVER_ID = UUID("e36c7069-2129-4c78-b2c6-323e2354b741")
+
 
 def pytest_configure():
     # Use highest verbosity so the lamindb_setup logger emits DEBUG
@@ -116,6 +119,13 @@ def create_testadmin1_session():  # -> Tuple[Client, UserSettings]
         service_client.table("account_instance_limit").upsert(
             {"account_id": account_id, "max_instances": None}
         ).execute()
+        service_client.table("resource_db_server_visibility").insert(
+            {
+                "id": uuid4().hex,
+                "resource_db_server_id": RESOURCE_DB_SERVER_ID.hex,
+                "account_id": account_id,
+            }
+        ).execute()
 
     yield SupabaseClientWrapper(client), ln_setup.settings.user
     client.auth.sign_out()
@@ -143,7 +153,7 @@ def create_testreader1_session():  # -> Tuple[Client, UserSettings]
 def create_myinstance(create_testadmin1_session):  # -> Dict
     admin_client, usettings = create_testadmin1_session
     instance_id = uuid4()
-    db_str = "postgresql://postgres:pwd@fakeserver.xyz:5432/mydb"
+    db_str = f"postgresql://postgres:pwd@fakeserver.xyz:5432/{instance_id.hex}"
     instance_name = "myinstance"
     instance_slug = f"{usettings.handle}/{instance_name}"
     isettings = InstanceSettings(
@@ -152,10 +162,7 @@ def create_myinstance(create_testadmin1_session):  # -> Dict
         name=instance_name,
         db=db_str,
     )
-    # add resource_db_server from seed_local_test
-    init_instance_hub(
-        isettings, resource_db_server_id=UUID("e36c7069-2129-4c78-b2c6-323e2354b741")
-    )
+    init_instance_hub(isettings, resource_db_server_id=RESOURCE_DB_SERVER_ID)
     _cleanup_storage_marker("s3://lamindb-ci/myinstance")
     storage = init_storage_base(
         "s3://lamindb-ci/myinstance",
