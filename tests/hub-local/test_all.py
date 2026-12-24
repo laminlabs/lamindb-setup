@@ -57,7 +57,7 @@ def test_connection_string_decomp(create_myinstance, create_testadmin1_session):
     assert create_myinstance["db_scheme"] == "postgresql"
     assert create_myinstance["db_host"] == "fakeserver.xyz"
     assert create_myinstance["db_port"] == 5432
-    assert create_myinstance["db_database"] == "mydb"
+    assert create_myinstance["db_database"] == UUID(create_myinstance["id"]).hex
     db_collaborator = select_collaborator(
         instance_id=create_myinstance["id"],
         account_id=ln_setup.settings.user._uuid.hex,
