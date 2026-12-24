@@ -67,6 +67,23 @@ def ensure_error_no_instance_wrapper(connection_name: str = "default") -> None:
         connection.execute_wrappers.insert(0, error_no_instance_wrapper)
 
 
+def inline_excess_params_wrapper(execute, sql, params, many, context):
+    # Postgres rejects queries with more bind parameters than this, for example
+    # from saving thousands of records at once. Put their values in the SQL text.
+    if not many and params is not None and len(params) > 65535:
+        sql, params = context["connection"].ops.compose_sql(sql, params), None
+    return execute(sql, params, many, context)
+
+
+def ensure_inline_excess_params_wrapper(sender, connection, **kwargs) -> None:
+    if (
+        connection.vendor == "postgresql"
+        and connection.features.uses_server_side_binding
+        and inline_excess_params_wrapper not in connection.execute_wrappers
+    ):
+        connection.execute_wrappers.append(inline_excess_params_wrapper)
+
+
 def close_if_health_check_failed(self) -> None:
     if self.close_at is not None:
         if time.monotonic() >= self.close_at:
@@ -87,6 +104,8 @@ def get_django_default_db(isettings: InstanceSettings) -> dict:
         options = {
             "connect_timeout": os.getenv("PGCONNECT_TIMEOUT", 20),
             "gssencmode": "disable",
+            # Send query values separately from the SQL text.
+            "server_side_binding": True,
         }
     else:
         ssl_require = False
@@ -286,6 +305,9 @@ def setup_django(
         # the first time, it already defaults to true
         apps.apps_ready = True
         django.setup(set_prefix=False)
+        from django.db.backends.signals import connection_created
+
+        connection_created.connect(ensure_inline_excess_params_wrapper)
         # https://laminlabs.slack.com/archives/C04FPE8V01W/p1698239551460289
         from django.db.backends.base.base import BaseDatabaseWrapper
 

@@ -65,13 +65,14 @@ def merge(branch: str | Branch, *, target: str | Branch | None = None) -> None:
     with connection.cursor() as cursor:
         if vendor == "postgresql":
             statements = [
-                f"UPDATE {tbl} SET branch_id = %s WHERE branch_id = %s"
+                f"UPDATE {tbl} SET branch_id = {target_branch.id:d} "
+                f"WHERE branch_id = {source.id:d}"
                 for tbl in quoted_tables
             ]
+            # Postgres rejects bind parameters in a multi-statement query.
             sql = "BEGIN; " + "; ".join(statements) + "; COMMIT;"
-            params = [target_branch.id, source.id] * len(quoted_tables)
             try:
-                cursor.execute(sql, params)
+                cursor.execute(sql)
             except DatabaseError as e:
                 logger.error(f"Merge failed: {e}")
                 raise
