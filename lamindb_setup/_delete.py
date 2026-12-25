@@ -117,11 +117,19 @@ def delete(slug: str, force: bool = False, require_empty: bool = True) -> int | 
             get_storage_records_for_instance,
         )
 
+        storages = [
+            StorageSettings(record["root"])  # type: ignore
+            for record in get_storage_records_for_instance(isettings._id)
+        ]
         # the API also checks this but doesn't return the remaining files
-        for storage_record in get_storage_records_for_instance(isettings._id):
-            check_storage_is_empty(StorageSettings(storage_record["root"]).root)  # type: ignore
+        for ssettings in storages:
+            check_storage_is_empty(ssettings.root)
         delete_managed_instance(isettings)
         delete_by_isettings(isettings)
+        # the API can't reach local storage locations
+        for ssettings in storages:
+            if not ssettings.type_is_cloud:
+                ssettings._mark_storage_root.unlink(missing_ok=True)
         return None
 
     storage = isettings.storage
