@@ -1,7 +1,14 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
+from uuid import uuid4
 
+import lamindb_setup._delete as delete_module
+import pytest
+from lamindb_setup.core import _hub_core
+from lamindb_setup.core._settings_instance import InstanceSettings
+from lamindb_setup.core._settings_storage import StorageSettings
 from lamindb_setup.core._settings_store import (
     dev_dir_containing,
     find_dev_dirs,
@@ -82,3 +89,58 @@ def test_find_dev_dirs_lists_nested_and_skips_home(tmp_path: Path, monkeypatch):
     assert scanned[outside.resolve()] == "owner/outside"
     assert scanned_home.resolve() not in scanned
     assert inside_home.resolve() not in scanned
+
+
+@pytest.mark.parametrize("status_code", [200, 401])
+def test_delete_managed_instance_through_api(tmp_path: Path, monkeypatch, status_code):
+    storage = StorageSettings(tmp_path / "storage")
+    mark_file = storage._mark_storage_root
+    mark_file.write_text("uid")
+    isettings = InstanceSettings(
+        id=uuid4(),
+        owner="owner",
+        name="hosted",
+        storage=storage,
+        db="postgresql://user:pwd@host:5432/db",
+        is_on_hub=True,
+        api_url="https://hub.example/api",
+    )
+    requests = []
+    local_cleanups = []
+
+    def request_with_auth(url, method, access_token, renew_token, **kwargs):
+        requests.append((method, url, kwargs["params"]))
+        if status_code == 200:
+            mark_file.unlink()  # the API deletes the mark files
+        return SimpleNamespace(status_code=status_code, text="refused")
+
+    monkeypatch.setattr(
+        delete_module, "_connect_instance", lambda *args, **kwargs: isettings
+    )
+    monkeypatch.setattr(delete_module, "delete_by_isettings", local_cleanups.append)
+    user = SimpleNamespace(handle="owner", access_token="token")
+    monkeypatch.setattr(delete_module, "settings", SimpleNamespace(user=user))
+    monkeypatch.setattr(_hub_core, "settings", SimpleNamespace(user=user))
+    monkeypatch.setattr(
+        _hub_core,
+        "get_storage_records_for_instance",
+        lambda _: [{"root": storage.root_as_str}],
+    )
+    monkeypatch.setattr(_hub_core, "request_with_auth", request_with_auth)
+
+    if status_code == 200:
+        delete_module.delete("owner/hosted", force=True)
+        assert local_cleanups == [isettings]
+    else:
+        with pytest.raises(RuntimeError, match="401 refused"):
+            delete_module.delete("owner/hosted", force=True)
+        assert mark_file.exists()
+        assert local_cleanups == []
+
+    assert requests == [
+        (
+            "delete",
+            f"https://hub.example/api/instances/{isettings._id}",
+            {"instance_name": "hosted"},
+        )
+    ]

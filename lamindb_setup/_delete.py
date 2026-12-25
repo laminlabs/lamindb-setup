@@ -89,7 +89,9 @@ def delete(slug: str, force: bool = False, require_empty: bool = True) -> int | 
 
     owner, name = get_owner_name_from_identifier(slug)
     isettings = _connect_instance(owner, name, raise_permission_error=False)
-    if isettings.dialect != "sqlite":
+    if isettings.is_managed_by_hub:
+        logger.warning("delete() also deletes the hosted database of this instance")
+    elif isettings.dialect != "sqlite":
         logger.warning(
             f"delete() does not yet affect your Postgres database at {isettings.db}"
         )
@@ -115,14 +117,15 @@ def delete(slug: str, force: bool = False, require_empty: bool = True) -> int | 
     # the actual deletion process begins here
     # delete the exlusion dir first because it's hard to count its objects
     _delete_exclusion_dir_if_exists(isettings)
-    if (
+    if isettings.is_managed_by_hub or (
         storage is not None
         and storage.type_is_cloud
         and storage.root_as_str.startswith(HOSTED_BUCKETS)
     ):
         if not require_empty:
             logger.warning(
-                "hosted storage always has to be empty, ignoring `require_empty`"
+                "storage of hosted instances and hosted storage always have to be"
+                " empty, ignoring `require_empty`"
             )
         require_empty = True
     # first the default storage
@@ -132,7 +135,12 @@ def delete(slug: str, force: bool = False, require_empty: bool = True) -> int | 
         raise_error=require_empty,
         account_for_sqlite_file=isettings.dialect == "sqlite",
     )
-    if storage is not None and storage._mark_storage_root.exists():
+    # for managed instances, the API deletes the mark files
+    if (
+        not isettings.is_managed_by_hub
+        and storage is not None
+        and storage._mark_storage_root.exists()
+    ):
         storage._mark_storage_root.unlink(
             missing_ok=True  # this is totally weird, but needed on Py3.11
         )
@@ -157,7 +165,10 @@ def delete(slug: str, force: bool = False, require_empty: bool = True) -> int | 
                 ssettings_root,
                 raise_error=require_empty,
             )
-            if ssettings._mark_storage_root.exists():
+            if (
+                not isettings.is_managed_by_hub
+                and ssettings._mark_storage_root.exists()
+            ):
                 ssettings._mark_storage_root.unlink(
                     missing_ok=True  # this is totally weird, but needed on Py3.11
                 )
@@ -168,9 +179,12 @@ def delete(slug: str, force: bool = False, require_empty: bool = True) -> int | 
         # start with deleting things on the hub
         # this will error if the user doesn't have permission
         # dynamic import to avoid importing hub logic at root
-        from .core._hub_core import delete_instance
+        from .core._hub_core import delete_instance, delete_managed_instance
 
-        delete_instance(isettings._id, require_empty=False, delete_mark_files=False)
+        if isettings.is_managed_by_hub:
+            delete_managed_instance(isettings)
+        else:
+            delete_instance(isettings._id, require_empty=False, delete_mark_files=False)
     delete_by_isettings(isettings)
     # if lamin.db file was delete, then we might count -1
     if n_files <= 0 and isettings.storage.type == "local":
