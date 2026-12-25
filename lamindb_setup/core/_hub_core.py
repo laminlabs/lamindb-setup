@@ -159,6 +159,8 @@ def _update_storage_with_space(
 
 
 def select_storage(lnid: str) -> dict | None:
+    if settings.user.handle == "anonymous":
+        return call_with_fallback(_select_storage, lnid=lnid)
     return call_with_fallback_auth(
         _select_storage,
         lnid=lnid,
