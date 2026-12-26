@@ -91,7 +91,10 @@ def delete(slug: str, force: bool = False, require_empty: bool = True) -> int | 
     owner, name = get_owner_name_from_identifier(slug)
     isettings = _connect_instance(owner, name, raise_permission_error=False)
     if isettings.is_managed_by_hub:
-        logger.warning("delete() also deletes the hosted database of this instance")
+        logger.warning(
+            "delete() also deletes the hosted database of this instance, even if local"
+            " storage folders on other machines still contain files"
+        )
     elif isettings.dialect != "sqlite":
         logger.warning(
             f"delete() does not yet affect your Postgres database at {isettings.db}"
