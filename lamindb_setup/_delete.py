@@ -76,6 +76,7 @@ def delete(slug: str, force: bool = False, require_empty: bool = True) -> int | 
             If the instance is owned by you, it suffices to pass the instance name.
         force: Whether to skip the confirmation prompt.
         require_empty: Whether to check if the instance is empty before deleting.
+            The storage of hosted instances always has to be empty.
 
     See Also:
         Delete an instance via the CLI, see `here <https://docs.lamin.ai/cli#delete>`__.
@@ -89,7 +90,12 @@ def delete(slug: str, force: bool = False, require_empty: bool = True) -> int | 
 
     owner, name = get_owner_name_from_identifier(slug)
     isettings = _connect_instance(owner, name, raise_permission_error=False)
-    if isettings.dialect != "sqlite":
+    if isettings.is_managed_by_hub:
+        logger.warning(
+            "delete() also deletes the hosted database of this instance, even if local"
+            " storage folders on other machines still contain files"
+        )
+    elif isettings.dialect != "sqlite":
         logger.warning(
             f"delete() does not yet affect your Postgres database at {isettings.db}"
         )
@@ -106,6 +112,28 @@ def delete(slug: str, force: bool = False, require_empty: bool = True) -> int | 
         )
         if user_input not in valid_responses:
             return -1
+
+    if isettings.is_managed_by_hub:
+        # dynamic import to avoid importing hub logic at root
+        from .core._hub_core import (
+            delete_managed_instance,
+            get_storage_records_for_instance,
+        )
+
+        storages = [
+            StorageSettings(record["root"])  # type: ignore
+            for record in get_storage_records_for_instance(isettings._id)
+        ]
+        # the API also checks this but doesn't return the remaining files
+        for ssettings in storages:
+            check_storage_is_empty(ssettings.root)
+        delete_managed_instance(isettings)
+        delete_by_isettings(isettings)
+        # the API can't reach local storage locations
+        for ssettings in storages:
+            if not ssettings.type_is_cloud:
+                ssettings._mark_storage_root.unlink(missing_ok=True)
+        return None
 
     storage = isettings.storage
     root = storage.root

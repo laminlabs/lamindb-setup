@@ -29,6 +29,8 @@ from lamindb_setup.core._settings_storage import base62, mark_storage_root_file
 from lamindb_setup.core._settings_storage import init_storage as init_storage_base
 from lamindb_setup.core._settings_user import UserSettings
 from lamindb_setup.core.upath import UPath
+from laminhub_instancedb.postgres import DbHandler
+from laminhub_rest.core.instance import InstanceHandler
 from laminhub_rest.dev._seed import LocalSeed
 from laminhub_rest.test.instance import create_instance
 from supabase_auth.errors import AuthApiError
@@ -229,4 +231,7 @@ def create_instance_fine_grained_access(create_testadmin1_session):
 
     yield instance
 
+    db_handler = DbHandler(InstanceHandler(admin_client).get_db_server(instance.id).url)
+    assert db_handler.exists(instance.id.hex)
     ln_setup.delete(instance.name, force=True)
+    assert not db_handler.exists(instance.id.hex)
