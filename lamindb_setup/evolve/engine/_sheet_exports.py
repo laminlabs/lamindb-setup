@@ -515,12 +515,7 @@ def close_branches(prefix: str, *, keep: str) -> list[str]:
 
 
 def merge_branch(branch: Any, *, target: Any) -> None:
-    """Merge the re-export branch into `target`, making the new versions live.
-
-    Deliberately not run inside a `transaction.atomic()`: lamindb's merge
-    issues its own `BEGIN`/`COMMIT` on PostgreSQL, which would commit an
-    enclosing transaction out from under the caller.
-    """
+    """Merge the re-export branch into `target`, making the new versions live."""
     import lamindb as ln
 
     ln.setup.merge(branch, target=target)

@@ -1,7 +1,150 @@
 """Tests for ln.setup.merge."""
 
+from contextlib import closing
+
 import lamindb as ln
 import pytest
+
+
+@pytest.fixture
+def merge_request(tmp_path):
+    """A branch in review whose artifact revises the latest version on main."""
+    from django.db import connections
+
+    main = ln.Branch.get(name="main")
+    source = ln.Branch(name="test_merge_failure_source")
+    source.status = "review"
+    source.save()
+    records = []
+    for version, branch in enumerate([main, source]):
+        path = tmp_path / f"v{version}.txt"
+        path.write_text(f"version {version}")
+        records.append(
+            ln.Artifact(
+                path,
+                key="test-merge-failure.txt",
+                revises=records[0] if records else None,
+                branch=branch,
+            ).save()
+        )
+    records += [
+        ln.ULabel(name=f"test_merge_failure_{i}", branch=source).save()
+        for i in range(2)
+    ]
+    main_artifact, *source_records = records
+
+    def read_state():
+        """Return the moved rows, latest versions on main, and source status."""
+        with (
+            closing(connections.create_connection("default")) as connection,
+            connection.cursor() as cursor,
+        ):
+            moved = 0
+            for record in source_records:
+                table = connection.ops.quote_name(record._meta.db_table)
+                cursor.execute(
+                    f"SELECT branch_id FROM {table} WHERE id = %s", [record.id]
+                )
+                moved += cursor.fetchone()[0] == main.id
+            cursor.execute(
+                "SELECT count(*) FROM lamindb_artifact "
+                "WHERE branch_id = %s AND is_latest AND uid LIKE %s",
+                [main.id, f"{main_artifact.stem_uid}%"],
+            )
+            latest = cursor.fetchone()[0]
+            cursor.execute(
+                "SELECT _status_code FROM lamindb_branch WHERE id = %s", [source.id]
+            )
+            return moved, latest, cursor.fetchone()[0]
+
+    try:
+        yield source, main, main_artifact, source_records, read_state
+    finally:
+        for record in reversed(records):
+            record.refresh_from_db()
+            record.delete(permanent=True)
+        source.delete(permanent=True)
+
+
+@pytest.fixture
+def reject_update():
+    """Make the database reject updates that give a row the described values."""
+    from django.db import connection
+
+    undo = []
+
+    def reject(table, condition):
+        if connection.vendor == "postgresql":
+            create = (
+                f"ALTER TABLE {table} ADD CONSTRAINT reject_update "
+                f"CHECK (NOT ({condition.format(new='')}))"
+            )
+            undo.append(f"ALTER TABLE {table} DROP CONSTRAINT reject_update")
+        else:
+            create = (
+                f"CREATE TRIGGER reject_update BEFORE UPDATE ON {table} "
+                f"WHEN {condition.format(new='NEW.')} "
+                "BEGIN SELECT RAISE(ABORT, 'reject_update'); END"
+            )
+            undo.append("DROP TRIGGER reject_update")
+        with connection.cursor() as cursor:
+            cursor.execute(create)
+
+    yield reject
+    with connection.cursor() as cursor:
+        for statement in undo:
+            cursor.execute(statement)
+
+
+def test_merge_moves_records_and_reconciles_versions(merge_request):
+    source, main, _, source_records, read_state = merge_request
+    assert read_state() == (0, 1, 2)
+
+    ln.setup.merge(source, target=main)
+
+    assert read_state() == (3, 1, -1)
+    for record in source_records:
+        record.refresh_from_db()
+        assert record.created_on == source
+
+
+@pytest.mark.parametrize("step", ["move", "reconcile", "status"])
+def test_failed_merge_changes_nothing(merge_request, reject_update, step):
+    from django.db import IntegrityError
+
+    source, main, main_artifact, source_records, read_state = merge_request
+    if step == "move":
+        reject_update(
+            "lamindb_artifact",
+            f"{{new}}id = {source_records[0].id} AND {{new}}branch_id = {main.id}",
+        )
+    elif step == "reconcile":
+        reject_update(
+            "lamindb_artifact",
+            f"{{new}}id = {main_artifact.id} AND NOT {{new}}is_latest",
+        )
+    else:
+        reject_update(
+            "lamindb_branch", f"{{new}}id = {source.id} AND {{new}}_status_code = -1"
+        )
+
+    with pytest.raises(IntegrityError, match="reject_update"):
+        ln.setup.merge(source, target=main)
+
+    assert read_state() == (0, 1, 2)
+    assert source.status == "review"
+
+
+def test_merge_leaves_commit_to_enclosing_transaction(merge_request):
+    from django.db import transaction
+
+    source, main, _, _, read_state = merge_request
+
+    with transaction.atomic():
+        ln.setup.merge(source, target=main)
+        transaction.set_rollback(True)
+
+    assert read_state() == (0, 1, 2)
 
 
 def test_merge_branch_into_main():
