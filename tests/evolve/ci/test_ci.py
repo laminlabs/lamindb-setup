@@ -1728,7 +1728,7 @@ def test_render_drift_report_failed_diff(max_chars: int | None) -> None:
     from lamindb_setup.evolve.ci._markdown import render_drift_report
 
     failed = DeploymentDiff(
-        instance_slug="acme/dev", plan_target="p.py:p", ok=False, error="diff failed"
+        instance_slug="acme/dev", plan_target="p.py:p", ok=False, error="bad snapshot"
     )
     inst = InstanceDriftResult(slug="acme/dev", diffs=[failed])
     result = DriftResult(instances=[inst])
@@ -1737,7 +1737,7 @@ def test_render_drift_report_failed_diff(max_chars: int | None) -> None:
     assert "incomplete" in md
     assert "Failed plan comparisons: **1**" in md
     if max_chars is None:
-        assert "diff failed" in md
+        assert "bad snapshot" in md
 
 
 def test_render_drift_report_partial_failure() -> None:
