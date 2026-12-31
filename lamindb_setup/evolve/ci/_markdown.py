@@ -321,9 +321,13 @@ def _render_drift_report(
 ) -> str:
     lines: list[str] = [_DRIFT_MARKER, "## lamin evolve drift"]
 
+    if result.has_errors:
+        lines.append(
+            "\u274c **Drift check incomplete.** See per-instance errors below."
+        )
     if result.has_drift:
         lines.append("\u26a0\ufe0f **Drift detected.** See per-instance details below.")
-    else:
+    elif not result.has_errors:
         lines.append("\u2705 **No drift detected in any configured instance.**")
     if result.has_export_suggestions:
         lines.append("")
@@ -346,7 +350,7 @@ def _render_drift_report(
         if (
             not inst.has_drift
             and not inst.skipped_plans
-            and not inst.errors
+            and not inst.has_errors
             and not inst.warnings
             and not inst.export_suggestions
         ):
@@ -364,6 +368,9 @@ def _render_drift_report(
         if inst.skipped_plans:
             joined = ", ".join(f"`{t}`" for t in inst.skipped_plans)
             lines.append(f"- \u26a0\ufe0f No lock file for: {joined}")
+        failed = sum(not diff.ok for diff in inst.diffs)
+        if failed:
+            lines.append(f"- Failed plan comparisons: **{failed}**")
         for err in inst.errors:
             lines.append(f"- \u274c {err}")
         for warning in inst.warnings:
