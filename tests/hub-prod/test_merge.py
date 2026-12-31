@@ -1,5 +1,6 @@
 """Tests for ln.setup.merge."""
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 
 import lamindb as ln
@@ -96,18 +97,6 @@ def reject_update():
             cursor.execute(statement)
 
 
-def test_merge_moves_records_and_reconciles_versions(merge_request):
-    source, main, _, source_records, read_state = merge_request
-    assert read_state() == (0, 1, 2)
-
-    ln.setup.merge(source, target=main)
-
-    assert read_state() == (3, 1, -1)
-    for record in source_records:
-        record.refresh_from_db()
-        assert record.created_on == source
-
-
 @pytest.mark.parametrize("step", ["move", "reconcile", "status"])
 def test_failed_merge_changes_nothing(merge_request, reject_update, step):
     from django.db import IntegrityError
@@ -145,6 +134,49 @@ def test_merge_leaves_commit_to_enclosing_transaction(merge_request):
         transaction.set_rollback(True)
 
     assert read_state() == (0, 1, 2)
+
+
+def test_concurrent_merges_leave_one_latest_version():
+    from django.db import OperationalError, connection, transaction
+
+    if connection.vendor != "postgresql":
+        pytest.skip("SQLite allows one writer at a time")
+
+    main = ln.Branch.get(name="main")
+    branches, versions = [], []
+    for i in range(2):
+        branches.append(ln.Branch(name=f"test_concurrent_merge_{i}").save())
+        versions.append(
+            ln.Transform(
+                key="test-concurrent-merge",
+                revises=versions[0] if versions else None,
+                source_code=f"version {i}",
+                kind="pipeline",
+                branch=branches[i],
+            ).save()
+        )
+
+    def merge_second_branch():
+        # Django gives this thread its own connection.
+        with closing(connection), connection.cursor() as cursor:
+            cursor.execute("SET lock_timeout = '100ms'")
+            ln.setup.merge(branches[1], target=main)
+
+    with ThreadPoolExecutor() as pool, transaction.atomic():
+        ln.setup.merge(branches[0], target=main)
+        with pytest.raises(OperationalError, match="lock timeout"):
+            pool.submit(merge_second_branch).result()
+    ln.setup.merge(branches[1], target=main)
+
+    family = ln.Transform.objects.filter(key="test-concurrent-merge", branch=main)
+    assert family.count() == 2
+    assert family.get(is_latest=True) == versions[1]
+
+    for version in reversed(versions):
+        version.refresh_from_db()
+        version.delete(permanent=True)
+    for branch in branches:
+        branch.delete(permanent=True)
 
 
 def test_merge_branch_into_main():

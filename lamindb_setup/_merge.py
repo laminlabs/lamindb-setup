@@ -65,13 +65,19 @@ def merge(branch: str | Branch, *, target: str | Branch | None = None) -> None:
     vendor = connection.vendor
     quoted_tables = [connection.ops.quote_name(m._meta.db_table) for m in models]
 
-    versioned_models = [m for m in models if issubclass(m, IsVersioned)]
     previous_status_code = source._status_code
 
     try:
         with transaction.atomic():
             with connection.cursor() as cursor:
                 if vendor == "postgresql":
+                    # Concurrent merges can't see each other's uncommitted versions,
+                    # and each would keep its own as latest.
+                    cursor.execute(
+                        "SELECT pg_advisory_xact_lock("
+                        "'lamindb_branch'::regclass::oid::int, %s)",
+                        [target_branch.id],
+                    )
                     # Postgres rejects bind parameters in a multi-statement query.
                     cursor.execute(
                         "; ".join(
@@ -87,6 +93,7 @@ def merge(branch: str | Branch, *, target: str | Branch | None = None) -> None:
                             [target_branch.id, source.id],
                         )
 
+            versioned_models = [m for m in models if issubclass(m, IsVersioned)]
             for model in versioned_models:
                 reconcile_is_latest_within_branch(model, branch_id=target_branch.id)
 
