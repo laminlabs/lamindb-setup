@@ -136,7 +136,8 @@ def test_merge_leaves_commit_to_enclosing_transaction(merge_request):
     assert read_state() == (0, 1, 2)
 
 
-def test_concurrent_merges_leave_one_latest_version():
+@pytest.mark.parametrize("first_target", ["main", "source of the second merge"])
+def test_concurrent_merges_wait_for_each_other(first_target):
     from django.db import OperationalError, connection, transaction
 
     if connection.vendor != "postgresql":
@@ -163,7 +164,9 @@ def test_concurrent_merges_leave_one_latest_version():
             ln.setup.merge(branches[1], target=main)
 
     with ThreadPoolExecutor() as pool, transaction.atomic():
-        ln.setup.merge(branches[0], target=main)
+        ln.setup.merge(
+            branches[0], target=main if first_target == "main" else branches[1]
+        )
         with pytest.raises(OperationalError, match="lock timeout"):
             pool.submit(merge_second_branch).result()
     ln.setup.merge(branches[1], target=main)

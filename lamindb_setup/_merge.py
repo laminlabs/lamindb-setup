@@ -71,12 +71,13 @@ def merge(branch: str | Branch, *, target: str | Branch | None = None) -> None:
         with transaction.atomic():
             with connection.cursor() as cursor:
                 if vendor == "postgresql":
-                    # Concurrent merges can't see each other's uncommitted versions,
-                    # and each would keep its own as latest.
+                    # Concurrent merges can't see each other's uncommitted moves. Two
+                    # into one target would both keep their version as latest, and one
+                    # out of this target would leave the incoming records behind.
                     cursor.execute(
-                        "SELECT pg_advisory_xact_lock("
-                        "'lamindb_branch'::regclass::oid::int, %s)",
-                        [target_branch.id],
+                        "SELECT pg_advisory_xact_lock('lamindb_branch'::regclass::oid::int, id) "
+                        "FROM unnest(%s::int[]) AS id",
+                        [sorted([source.id, target_branch.id])],
                     )
                     # Postgres rejects bind parameters in a multi-statement query.
                     cursor.execute(
