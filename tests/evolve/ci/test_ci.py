@@ -1722,6 +1722,37 @@ def test_render_drift_report_no_drift() -> None:
     assert "All objects are tracked and unchanged" in md
 
 
+@pytest.mark.parametrize("max_chars", [None, 1])
+def test_render_drift_report_failed_diff(max_chars: int | None) -> None:
+    from lamindb_setup.evolve.ci._drift import DriftResult, InstanceDriftResult
+    from lamindb_setup.evolve.ci._markdown import render_drift_report
+
+    failed = DeploymentDiff(
+        instance_slug="acme/dev", plan_target="p.py:p", ok=False, error="diff failed"
+    )
+    inst = InstanceDriftResult(slug="acme/dev", diffs=[failed])
+    result = DriftResult(instances=[inst])
+    md = render_drift_report(result, max_chars=max_chars)
+    assert "No drift" not in md
+    assert "incomplete" in md
+    assert "Failed plan comparisons: **1**" in md
+    if max_chars is None:
+        assert "diff failed" in md
+
+
+def test_render_drift_report_partial_failure() -> None:
+    from lamindb_setup.evolve.ci._drift import DriftResult, InstanceDriftResult
+    from lamindb_setup.evolve.ci._markdown import render_drift_report
+
+    changed = InstanceDriftResult(slug="acme/dev", untracked_objects=1)
+    failed = InstanceDriftResult(slug="acme/test", errors=["connection failed"])
+    md = render_drift_report(DriftResult(instances=[changed, failed]))
+    assert md.startswith("<!-- lamin-schemas-drift -->")
+    assert "Drift detected" in md
+    assert "incomplete" in md
+    assert "connection failed" in md
+
+
 def test_render_drift_report_with_drift(tmp_path: Path) -> None:
     from lamindb_setup.evolve.ci._drift import DriftResult, InstanceDriftResult
     from lamindb_setup.evolve.ci._markdown import render_drift_report
