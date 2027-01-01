@@ -27,9 +27,12 @@ def _resolve_branch(branch: str | Branch) -> Branch:
 
 
 def merge(branch: str | Branch, *, target: str | Branch | None = None) -> None:
-    """Merge a source branch into a target branch."""
+    """Merge a source branch into a target branch.
+
+    All changes happen in one transaction, so a merge that fails changes nothing.
+    """
     from django.apps import apps
-    from django.db import DatabaseError, connection
+    from django.db import connection, transaction
     from lamindb.models import SQLRecord
     from lamindb.models._is_versioned import (
         IsVersioned,
@@ -62,34 +65,43 @@ def merge(branch: str | Branch, *, target: str | Branch | None = None) -> None:
     vendor = connection.vendor
     quoted_tables = [connection.ops.quote_name(m._meta.db_table) for m in models]
 
-    with connection.cursor() as cursor:
-        if vendor == "postgresql":
-            statements = [
-                f"UPDATE {tbl} SET branch_id = {target_branch.id:d} "
-                f"WHERE branch_id = {source.id:d}"
-                for tbl in quoted_tables
-            ]
-            # Postgres rejects bind parameters in a multi-statement query.
-            sql = "BEGIN; " + "; ".join(statements) + "; COMMIT;"
-            try:
-                cursor.execute(sql)
-            except DatabaseError as e:
-                logger.error(f"Merge failed: {e}")
-                raise
-        else:
-            from django.db import transaction
+    previous_status_code = source._status_code
 
-            with transaction.atomic():
-                for tbl in quoted_tables:
+    try:
+        with transaction.atomic():
+            with connection.cursor() as cursor:
+                if vendor == "postgresql":
+                    # Concurrent merges can't see each other's uncommitted moves. Two
+                    # into one target would both keep their version as latest, and one
+                    # out of this target would leave the incoming records behind.
                     cursor.execute(
-                        f"UPDATE {tbl} SET branch_id = %s WHERE branch_id = %s",
-                        [target_branch.id, source.id],
+                        "SELECT pg_advisory_xact_lock('lamindb_branch'::regclass::oid::int, id) "
+                        "FROM unnest(%s::int[]) AS id",
+                        [sorted([source.id, target_branch.id])],
                     )
+                    # Postgres rejects bind parameters in a multi-statement query.
+                    cursor.execute(
+                        "; ".join(
+                            f"UPDATE {tbl} SET branch_id = {target_branch.id:d} "
+                            f"WHERE branch_id = {source.id:d}"
+                            for tbl in quoted_tables
+                        )
+                    )
+                else:
+                    for tbl in quoted_tables:
+                        cursor.execute(
+                            f"UPDATE {tbl} SET branch_id = %s WHERE branch_id = %s",
+                            [target_branch.id, source.id],
+                        )
 
-    versioned_models = [m for m in models if issubclass(m, IsVersioned)]
-    for model in versioned_models:
-        reconcile_is_latest_within_branch(model, branch_id=target_branch.id)
+            versioned_models = [m for m in models if issubclass(m, IsVersioned)]
+            for model in versioned_models:
+                reconcile_is_latest_within_branch(model, branch_id=target_branch.id)
 
-    source._status_code = -1  # merged
-    source.save(update_fields=["_status_code"])
+            source._status_code = -1  # merged
+            source.save(update_fields=["_status_code"])
+    except Exception as e:
+        source._status_code = previous_status_code
+        logger.error(f"Merge failed: {e}")
+        raise
     logger.important(f"merged branch '{source.name}' into '{target_branch.name}'")

@@ -86,7 +86,7 @@ def ensure_inline_excess_params_wrapper(sender, connection, **kwargs) -> None:
 
 def close_if_health_check_failed(self) -> None:
     if self.close_at is not None:
-        if time.monotonic() >= self.close_at:
+        if not self.in_atomic_block and time.monotonic() >= self.close_at:
             self.close()
         self.close_at = time.monotonic() + CONN_MAX_AGE
 

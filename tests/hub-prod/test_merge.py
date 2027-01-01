@@ -1,7 +1,185 @@
 """Tests for ln.setup.merge."""
 
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+
 import lamindb as ln
 import pytest
+
+
+@pytest.fixture
+def merge_request(tmp_path):
+    """A branch in review whose artifact revises the latest version on main."""
+    from django.db import connections
+
+    main = ln.Branch.get(name="main")
+    source = ln.Branch(name="test_merge_failure_source")
+    source.status = "review"
+    source.save()
+    records = []
+    for version, branch in enumerate([main, source]):
+        path = tmp_path / f"v{version}.txt"
+        path.write_text(f"version {version}")
+        records.append(
+            ln.Artifact(
+                path,
+                key="test-merge-failure.txt",
+                revises=records[0] if records else None,
+                branch=branch,
+            ).save()
+        )
+    records += [
+        ln.ULabel(name=f"test_merge_failure_{i}", branch=source).save()
+        for i in range(2)
+    ]
+    main_artifact, *source_records = records
+
+    def read_state():
+        """Return the moved rows, latest versions on main, and source status."""
+        with (
+            closing(connections.create_connection("default")) as connection,
+            connection.cursor() as cursor,
+        ):
+            moved = 0
+            for record in source_records:
+                table = connection.ops.quote_name(record._meta.db_table)
+                cursor.execute(
+                    f"SELECT branch_id FROM {table} WHERE id = %s", [record.id]
+                )
+                moved += cursor.fetchone()[0] == main.id
+            cursor.execute(
+                "SELECT count(*) FROM lamindb_artifact "
+                "WHERE branch_id = %s AND is_latest AND uid LIKE %s",
+                [main.id, f"{main_artifact.stem_uid}%"],
+            )
+            latest = cursor.fetchone()[0]
+            cursor.execute(
+                "SELECT _status_code FROM lamindb_branch WHERE id = %s", [source.id]
+            )
+            return moved, latest, cursor.fetchone()[0]
+
+    try:
+        yield source, main, main_artifact, source_records, read_state
+    finally:
+        for record in reversed(records):
+            record.refresh_from_db()
+            record.delete(permanent=True)
+        source.delete(permanent=True)
+
+
+@pytest.fixture
+def reject_update():
+    """Make the database reject updates that give a row the described values."""
+    from django.db import connection
+
+    undo = []
+
+    def reject(table, condition):
+        if connection.vendor == "postgresql":
+            create = (
+                f"ALTER TABLE {table} ADD CONSTRAINT reject_update "
+                f"CHECK (NOT ({condition.format(new='')}))"
+            )
+            undo.append(f"ALTER TABLE {table} DROP CONSTRAINT reject_update")
+        else:
+            create = (
+                f"CREATE TRIGGER reject_update BEFORE UPDATE ON {table} "
+                f"WHEN {condition.format(new='NEW.')} "
+                "BEGIN SELECT RAISE(ABORT, 'reject_update'); END"
+            )
+            undo.append("DROP TRIGGER reject_update")
+        with connection.cursor() as cursor:
+            cursor.execute(create)
+
+    yield reject
+    with connection.cursor() as cursor:
+        for statement in undo:
+            cursor.execute(statement)
+
+
+@pytest.mark.parametrize("step", ["move", "reconcile", "status"])
+def test_failed_merge_changes_nothing(merge_request, reject_update, step):
+    from django.db import IntegrityError
+
+    source, main, main_artifact, source_records, read_state = merge_request
+    if step == "move":
+        reject_update(
+            "lamindb_artifact",
+            f"{{new}}id = {source_records[0].id} AND {{new}}branch_id = {main.id}",
+        )
+    elif step == "reconcile":
+        reject_update(
+            "lamindb_artifact",
+            f"{{new}}id = {main_artifact.id} AND NOT {{new}}is_latest",
+        )
+    else:
+        reject_update(
+            "lamindb_branch", f"{{new}}id = {source.id} AND {{new}}_status_code = -1"
+        )
+
+    with pytest.raises(IntegrityError, match="reject_update"):
+        ln.setup.merge(source, target=main)
+
+    assert read_state() == (0, 1, 2)
+    assert source.status == "review"
+
+
+def test_merge_leaves_commit_to_enclosing_transaction(merge_request):
+    from django.db import transaction
+
+    source, main, _, _, read_state = merge_request
+
+    with transaction.atomic():
+        ln.setup.merge(source, target=main)
+        transaction.set_rollback(True)
+
+    assert read_state() == (0, 1, 2)
+
+
+@pytest.mark.parametrize("first_target", ["main", "source of the second merge"])
+def test_concurrent_merges_wait_for_each_other(first_target):
+    from django.db import OperationalError, connection, transaction
+
+    if connection.vendor != "postgresql":
+        pytest.skip("SQLite allows one writer at a time")
+
+    main = ln.Branch.get(name="main")
+    branches, versions = [], []
+    for i in range(2):
+        branches.append(ln.Branch(name=f"test_concurrent_merge_{i}").save())
+        versions.append(
+            ln.Transform(
+                key="test-concurrent-merge",
+                revises=versions[0] if versions else None,
+                source_code=f"version {i}",
+                kind="pipeline",
+                branch=branches[i],
+            ).save()
+        )
+
+    def merge_second_branch():
+        # Django gives this thread its own connection.
+        with closing(connection), connection.cursor() as cursor:
+            cursor.execute("SET lock_timeout = '100ms'")
+            ln.setup.merge(branches[1], target=main)
+
+    with ThreadPoolExecutor() as pool, transaction.atomic():
+        ln.setup.merge(
+            branches[0], target=main if first_target == "main" else branches[1]
+        )
+        with pytest.raises(OperationalError, match="lock timeout"):
+            pool.submit(merge_second_branch).result()
+    ln.setup.merge(branches[1], target=main)
+
+    family = ln.Transform.objects.filter(key="test-concurrent-merge", branch=main)
+    assert family.count() == 2
+    assert family.get(is_latest=True) == versions[1]
+
+    for version in reversed(versions):
+        version.refresh_from_db()
+        version.delete(permanent=True)
+    for branch in branches:
+        branch.delete(permanent=True)
 
 
 def test_merge_branch_into_main():
