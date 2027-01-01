@@ -213,6 +213,15 @@ def init_storage(
             is_default=init_instance,
             space_id=space_uuid,
         )
+        if (
+            init_instance
+            and hub_record_status == "hub-record-retrieved"
+            and ssettings._instance_id != instance_id
+        ):
+            raise StorageAlreadyManaged(
+                f"Storage location {ssettings.root_as_str} is already managed by another"
+                f" LaminDB instance with uid {ssettings.instance_uid}"
+            )
     else:
         hub_record_status = "hub-record-not-created"
     # we check the write access here if the storage record has not been retrieved from the hub

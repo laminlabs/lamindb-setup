@@ -446,7 +446,8 @@ def init_instance_hub(
     access_token: str | None = None,
     *,
     public: bool = False,
-) -> None:
+) -> bool:
+    """Register the instance on the hub and return whether this created its record."""
     return call_with_fallback_auth(
         _init_instance_hub,
         isettings=isettings,
@@ -464,7 +465,7 @@ def _init_instance_hub(
     resource_db_server_id: UUID | None = None,
     *,
     public: bool = False,
-) -> None:
+) -> bool:
     created_by_id = settings.user._uuid.hex if account_id is None else account_id.hex  # type: ignore
     owner_account_id = os.getenv("LAMINDB_ACCOUNT_ID_INIT", created_by_id)
 
@@ -508,7 +509,7 @@ def _init_instance_hub(
         e_str = str(e)
         if "duplicate key value violates unique constraint" in e_str:
             logger.warning(f"instance already existed at: https://lamin.ai/{slug}")
-            return None
+            return False
         if "new row violates row-level security policy" in e_str:
             is_same_account = created_by_id == owner_account_id
             # is_same_account is False only for internal use cases so it is fine to output internal ids
@@ -538,6 +539,7 @@ def _init_instance_hub(
                     f"Instance quota reached for {'this account' if is_same_account else owner_account_id}."
                 ) from e
         raise e
+    return True
 
 
 def _get_default_bucket_for_instance(

@@ -359,6 +359,8 @@ def init(
     ssettings = None
     did_reset_django = False
     created_instance_hub_record = False
+    storage_hub_status = None
+    wrote_instance_files = False
 
     _write_settings: bool = kwargs.get("_write_settings", True)
     if modules is None:
@@ -410,15 +412,14 @@ def init(
         if register_on_hub:
             from .core._hub_core import init_instance_hub
 
-            init_instance_hub(
+            created_instance_hub_record = init_instance_hub(
                 isettings,
                 account_id=user__uuid,
                 resource_db_server_id=_resource_db_server_id,
                 access_token=access_token,
                 public=_public,
             )
-            created_instance_hub_record = True
-        ssettings, _ = init_storage(
+        ssettings, storage_hub_status = init_storage(
             storage,
             instance_id=instance_id,
             instance_slug=f"{user_handle}/{name_str}",
@@ -433,6 +434,7 @@ def init(
                 "Unable to create the instance because failed to register the storage."
             )
         validate_sqlite_state(isettings)
+        wrote_instance_files = True
         # why call it here if it is also called in load_from_isettings?
         isettings._persist(
             write_to_disk=_write_settings, write_current_instance_file=False
@@ -467,7 +469,7 @@ def init(
         )
         from .core._hub_core import delete_instance_record, delete_storage_record
 
-        if isettings is not None:
+        if isettings is not None and wrote_instance_files:
             try:
                 if _write_settings:
                     # deletes also the sqlite file if it exists
@@ -481,7 +483,7 @@ def init(
                     f"internal instance files deletion failed: {icleanup_err}"
                 )
         is_authenticated = user_handle != "anonymous" or access_token is not None
-        if ssettings is not None:
+        if ssettings is not None and storage_hub_status != "hub-record-retrieved":
             mark_file = "<unresolved mark file>"
             try:
                 # uses access_token in ssettings
@@ -534,19 +536,19 @@ def load_from_isettings(
 
 
 def validate_sqlite_state(isettings: InstanceSettings) -> None:
-    if isettings._is_cloud_sqlite:
-        if (
-            # it's important to first evaluate the existence check
-            # for the local sqlite file because it doesn't need a network
-            # request
-            isettings._sqlite_file_local.exists()
-            and not isettings._sqlite_file.exists()
-        ):
-            raise RuntimeError(
-                ERROR_SQLITE_CACHE.format(
-                    isettings._sqlite_file, isettings._sqlite_file_local
-                )
+    if isettings.dialect != "sqlite":
+        return None
+    if isettings._sqlite_file.exists():
+        raise InstanceNotCreated(
+            f"{isettings._sqlite_file} already contains a database. Pass another"
+            " storage location or, if you don't need the database, delete the file."
+        )
+    if isettings._is_cloud_sqlite and isettings._sqlite_file_local.exists():
+        raise RuntimeError(
+            ERROR_SQLITE_CACHE.format(
+                isettings._sqlite_file, isettings._sqlite_file_local
             )
+        )
 
 
 def infer_instance_name(
