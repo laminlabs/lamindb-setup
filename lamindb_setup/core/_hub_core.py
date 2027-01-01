@@ -401,6 +401,27 @@ def _delete_instance(
     return None
 
 
+def delete_managed_instance(isettings: InstanceSettings) -> None:
+    """Delete a hub-managed instance, its storage records and its database via the API."""
+    # local is used in tests
+    url = f"/instances/{isettings._id}"
+    if os.getenv("LAMIN_ENV") != "local":
+        url = f"{isettings.api_url}{url}"
+    response = request_with_auth(
+        url,
+        "delete",
+        settings.user.access_token,
+        True,
+        params={"instance_name": isettings.name},
+        timeout=None,  # dropping the database can take time
+    )
+    status_code = response.status_code
+    if not (200 <= status_code < 300):
+        raise RuntimeError(
+            f"Failed to delete instance {isettings.slug}: {status_code} {response.text}"
+        )
+
+
 def delete_instance_record(instance_id: UUID, access_token: str | None = None) -> None:
     return call_with_fallback_auth(
         _delete_instance_record, instance_id=instance_id, access_token=access_token
