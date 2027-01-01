@@ -114,7 +114,7 @@ def _select_space(lnid: str, client: Client) -> dict | None:
     return response.data[0] if response.data else None
 
 
-def update_storage_with_space(storage_lnid: str, space_lnid: str) -> dict | None:
+def update_storage_with_space(storage_lnid: str, space_lnid: str) -> dict:
     return call_with_fallback_auth(
         _update_storage_with_space,
         storage_lnid=storage_lnid,
@@ -124,38 +124,34 @@ def update_storage_with_space(storage_lnid: str, space_lnid: str) -> dict | None
 
 def _update_storage_with_space(
     storage_lnid: str, space_lnid: str, client: Client
-) -> dict | None:
-    # unfortunately these are two network requests
-    # but postgrest doesn't allow doing it in one
-    try:
+) -> dict:
+    space_id = None
+    # the space "all" has no record on the hub, where its storage has no space
+    if space_lnid != 12 * "a":
+        # unfortunately these are two network requests
+        # but postgrest doesn't allow doing it in one
         space_response = (
             client.table("space").select("id").eq("lnid", space_lnid).execute()
         )
-
         if not space_response.data:
-            raise ValueError(
-                f"Try again! Space with lnid '{space_lnid}' not found on hub"
+            raise PermissionError(
+                f"Storage {storage_lnid} was not moved: space {space_lnid} does not"
+                " exist on the hub or you don't have access to it."
             )
-
         space_id = space_response.data[0]["id"]
 
-        update_response = (
-            client.table("storage")
-            .update({"space_id": space_id})
-            .eq("lnid", storage_lnid)
-            .execute()
+    update_response = (
+        client.table("storage")
+        .update({"space_id": space_id})
+        .eq("lnid", storage_lnid)
+        .execute()
+    )
+    if not update_response.data:
+        raise PermissionError(
+            f"Storage {storage_lnid} was not moved to space {space_lnid}: it is not on"
+            " the hub or you don't have sufficient permissions."
         )
-
-        if not update_response.data:
-            raise ValueError(
-                f"Try again! Storage with lnid '{storage_lnid}' not found or update failed on hub"
-            )
-
-        return update_response.data[0]
-
-    except Exception as e:
-        print(f"Try again! Error updating storage in hub: {e}")
-        return None
+    return update_response.data[0]
 
 
 def select_storage(lnid: str) -> dict | None:
