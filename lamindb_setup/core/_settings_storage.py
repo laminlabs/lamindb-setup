@@ -213,6 +213,15 @@ def init_storage(
             is_default=init_instance,
             space_id=space_uuid,
         )
+        if (
+            init_instance
+            and hub_record_status == "hub-record-retrieved"
+            and ssettings._instance_id != instance_id
+        ):
+            raise StorageAlreadyManaged(
+                f"Storage location {ssettings.root_as_str} is already managed by another"
+                f" LaminDB instance with uid {ssettings.instance_uid}"
+            )
     else:
         hub_record_status = "hub-record-not-created"
     # we check the write access here if the storage record has not been retrieved from the hub
@@ -231,6 +240,13 @@ def init_storage(
         except Exception:
             marking_result = "no-write-access"
         if marking_result != "__is_marked__":
+            # this condition means that the hub record was created
+            if ssettings._uuid is not None:
+                from ._hub_core import delete_storage_record
+
+                delete_storage_record(ssettings, access_token=access_token)  # type: ignore
+                ssettings._uuid_ = None
+                hub_record_status = "hub-record-not-created"
             if marking_result == "no-write-access":
                 logger.important(
                     f"due to lack of write access, LaminDB won't manage this storage location: {ssettings.root_as_str}"
@@ -253,13 +269,6 @@ def init_storage(
                         "00000000000000000000000000000000"
                     )  # indicate not known
                 ssettings._uid = existing_uid
-            # this condition means that the hub record was created
-            if ssettings._uuid is not None:
-                from ._hub_core import delete_storage_record
-
-                delete_storage_record(ssettings, access_token=access_token)  # type: ignore
-                ssettings._uuid_ = None
-                hub_record_status = "hub-record-not-created"
     return ssettings, hub_record_status
 
 
