@@ -483,7 +483,14 @@ def init(
                     f"internal instance files deletion failed: {icleanup_err}"
                 )
         is_authenticated = user_handle != "anonymous" or access_token is not None
-        if ssettings is not None and storage_hub_status != "hub-record-retrieved":
+        if (
+            ssettings is not None
+            and ssettings._instance_id is not None
+            and (
+                created_instance_hub_record
+                or storage_hub_status != "hub-record-retrieved"
+            )
+        ):
             mark_file = "<unresolved mark file>"
             try:
                 # uses access_token in ssettings
@@ -540,8 +547,9 @@ def validate_sqlite_state(isettings: InstanceSettings) -> None:
         return None
     if isettings._sqlite_file.exists():
         raise InstanceNotCreated(
-            f"{isettings._sqlite_file} already contains a database. Pass another"
-            " storage location or, if you don't need the database, delete the file."
+            f"{isettings._sqlite_file} already contains the database of an"
+            " instance. Pass another storage location, or delete the file if you don't"
+            " need its data."
         )
     if isettings._is_cloud_sqlite and isettings._sqlite_file_local.exists():
         raise RuntimeError(

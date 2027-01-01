@@ -52,10 +52,15 @@ def init_in_tmp_path(tmp_path, monkeypatch):
     )
 
 
-def register_on_hub(monkeypatch, *, instance_created, storage_status):
+def register_on_hub(
+    monkeypatch, *, instance_created, storage_status, can_write_storage=True
+):
     def init_registered_storage(root, instance_id, **kwargs):
         return StorageSettings(
-            root, uid="owneruid0000", uuid=uuid4(), instance_id=instance_id
+            root,
+            uid="owneruid0000",
+            uuid=uuid4() if can_write_storage else None,
+            instance_id=instance_id if can_write_storage else None,
         ), storage_status
 
     monkeypatch.setattr(
@@ -96,6 +101,42 @@ def test_only_init_refuses_storage_of_another_instance(
     assert not mark_storage_root_file(UPath(tmp_path)).exists()
 
 
+def test_init_refused_by_mark_file_leaves_no_hub_record(
+    tmp_path, existing_files, hub_deletes, monkeypatch
+):
+    def create_storage(ssettings, **kwargs):
+        ssettings._uuid_ = uuid4()
+        return "hub-record-created"
+
+    monkeypatch.setattr(_hub_core, "init_storage_hub", create_storage)
+    with pytest.raises(StorageAlreadyManaged):
+        init_storage(
+            tmp_path,
+            instance_id=uuid4(),
+            instance_slug="owner/other",
+            register_hub=True,
+            region="test-host",
+            init_instance=True,
+        )
+    assert hub_deletes == ["delete_storage_record"]
+    assert all(file.exists() for file in existing_files)
+
+
+def test_failed_init_keeps_mark_file_of_storage_it_cannot_write(
+    init_in_tmp_path, existing_files, hub_deletes, monkeypatch
+):
+    register_on_hub(
+        monkeypatch,
+        instance_created=True,
+        storage_status="hub-record-not-created",
+        can_write_storage=False,
+    )
+    with pytest.raises(InstanceNotCreated):
+        init_in_tmp_path()
+    assert hub_deletes == ["delete_instance_record"]
+    assert all(file.exists() for file in existing_files)
+
+
 def test_failed_init_keeps_hub_records_and_files_it_did_not_create(
     init_in_tmp_path, existing_files, hub_deletes, monkeypatch
 ):
@@ -110,12 +151,14 @@ def test_failed_init_keeps_hub_records_and_files_it_did_not_create(
     assert all(file.exists() for file in existing_files)
 
 
+# init retrieves its own record if it lost the response that created it
+@pytest.mark.parametrize(
+    "storage_status", ["hub-record-created", "hub-record-retrieved"]
+)
 def test_failed_init_deletes_hub_records_and_files_it_created(
-    init_in_tmp_path, tmp_path, hub_deletes, monkeypatch
+    init_in_tmp_path, tmp_path, hub_deletes, monkeypatch, storage_status
 ):
-    register_on_hub(
-        monkeypatch, instance_created=True, storage_status="hub-record-created"
-    )
+    register_on_hub(monkeypatch, instance_created=True, storage_status=storage_status)
     mark_file = mark_storage_root_file(UPath(tmp_path))
     mark_file.parent.mkdir()
     mark_file.write_text("owneruid0000")
